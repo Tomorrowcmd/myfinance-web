@@ -1,4 +1,13 @@
 <script setup lang="ts">
+/**
+ * 页面头部组件
+ *
+ * 各页面统一的标题栏：左侧为标题与可选描述，右侧通过 actions 具名插槽放置操作按钮。
+ *
+ * @prop title 页面标题（必填）
+ * @prop desc  页面描述（选填）
+ * @slot actions 右侧操作按钮区域
+ */
 defineProps<{
   title: string
   desc?: string

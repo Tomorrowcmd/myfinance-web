@@ -1,3 +1,9 @@
+/**
+ * Mock 统计接口的数据生成。
+ * 基于 mock 数据库中的账单，计算并组装仪表盘、月报、年报、自定义区间报表
+ * 以及预算使用情况所需的统计数据（分类统计/账户统计/日与月趋势等），
+ * 供 mock/index.ts 中的统计与预算路由调用。
+ */
 import dayjs from 'dayjs'
 import type {
   AccountStatItem,
@@ -19,10 +25,12 @@ function expenseBills(bills: Bill[]): Bill[] {
   return bills.filter((b) => b.type === 2)
 }
 
+// 筛选指定日期范围内（含起止）的账单
 export function billsInRange(bills: Bill[], startDate: string, endDate: string): Bill[] {
   return bills.filter((b) => b.billDate >= startDate && b.billDate <= endDate)
 }
 
+// 汇总指定类型（1=收入 / 2=支出）账单的金额
 export function sumAmount(bills: Bill[], type: 1 | 2): number {
   return round2(
     bills.filter((b) => b.type === type).reduce((total, bill) => total + bill.amount, 0),
@@ -37,10 +45,12 @@ export function topCategory(db: MockDB, categoryId: number): Category | undefine
   return db.categories.find((c) => c.id === category.parentId) ?? category
 }
 
+// 分类 id → 分类 的映射，便于快速取分类名称/图标
 export function categoryNames(db: MockDB): Map<number, Category> {
   return new Map(db.categories.map((c) => [c.id, c]))
 }
 
+// 分类统计：按一级分类归并，计算金额/笔数/占比，按金额降序
 export function buildCategoryStats(
   db: MockDB,
   bills: Bill[],
@@ -75,6 +85,7 @@ export function buildCategoryStats(
     .sort((a, b) => b.amount - a.amount)
 }
 
+// 账户统计：各账户的收入/支出/笔数与支出占比
 export function buildAccountStats(db: MockDB, bills: Bill[]): AccountStatItem[] {
   const totalExpense = sumAmount(bills, 2)
   return db.accounts
@@ -96,6 +107,7 @@ export function buildAccountStats(db: MockDB, bills: Bill[]): AccountStatItem[] 
     .sort((a, b) => b.amount - a.amount)
 }
 
+// 按日收支趋势：补齐区间内每一天（无账单的日期金额为 0）
 export function buildDailyTrend(startDate: string, endDate: string, bills: Bill[]): DailyTrendItem[] {
   const map = new Map<string, DailyTrendItem>()
   const start = dayjs(startDate)
@@ -119,6 +131,7 @@ export function buildDailyTrend(startDate: string, endDate: string, bills: Bill[
   }))
 }
 
+// 指定年度的按月收支趋势（固定 12 个月）
 export function buildMonthlyTrend(year: number, bills: Bill[]): MonthlyTrendItem[] {
   return Array.from({ length: 12 }, (_, index) => {
     const monthBills = bills.filter((b) => dayjs(b.billDate).year() === year && dayjs(b.billDate).month() === index)
@@ -134,6 +147,8 @@ export function buildMonthlyTrend(year: number, bills: Bill[]): MonthlyTrendItem
   })
 }
 
+// 指定月份的预算使用情况（模拟 GET /api/budgets 的数据）：
+// 计算每条预算的已用/剩余/比例/是否超支，categoryId=0 表示总预算
 export function buildBudgetUsage(db: MockDB, year: number, month: number, bills: Bill[]): BudgetUsageItem[] {
   const monthBills = expenseBills(bills)
   const categories = categoryNames(db)
@@ -172,12 +187,14 @@ export function buildBudgetUsage(db: MockDB, year: number, month: number, bills:
     .sort((a, b) => (a.categoryId === 0 ? -1 : b.categoryId === 0 ? 1 : b.percent - a.percent))
 }
 
+// 收集分类自身及其全部子分类的 id
 function collectCategoryIds(db: MockDB, categoryId: number): number[] {
   const ids = [categoryId]
   db.categories.filter((c) => c.parentId === categoryId).forEach((child) => ids.push(child.id))
   return ids
 }
 
+// 月度概览：本月收支/结余/储蓄率、今日收支、上月对比变化
 export function buildOverview(db: MockDB, year: number, month: number, bills: Bill[]): OverviewStat {
   const monthStart = dayjs(`${year}-${String(month).padStart(2, '0')}-01`)
   const startDate = monthStart.startOf('month').format('YYYY-MM-DD')
@@ -221,6 +238,7 @@ export function buildOverview(db: MockDB, year: number, month: number, bills: Bi
   }
 }
 
+// 取最近 size 条账单（附带分类与账户名称）
 function recentBills(db: MockDB, bills: Bill[], size: number): Bill[] {
   return [...bills]
     .sort((a, b) => (a.billDate === b.billDate ? b.id - a.id : a.billDate < b.billDate ? 1 : -1))
@@ -228,6 +246,7 @@ function recentBills(db: MockDB, bills: Bill[], size: number): Bill[] {
     .map((bill) => enrichBill(db, bill))
 }
 
+// 为账单补充分类与账户的展示字段
 function enrichBill(db: MockDB, bill: Bill): Bill {
   const category = db.categories.find((item) => item.id === bill.categoryId)
   const account = db.accounts.find((item) => item.id === bill.accountId)
@@ -240,6 +259,7 @@ function enrichBill(db: MockDB, bill: Bill): Bill {
   }
 }
 
+/** 模拟 GET /api/statistics/dashboard：组装仪表盘数据（概览/日月趋势/分类统计/最近账单/预算使用） */
 export function buildDashboard(db: MockDB, year: number, month: number): DashboardData {
   const monthStart = dayjs(`${year}-${String(month).padStart(2, '0')}-01`)
   const startDate = monthStart.startOf('month').format('YYYY-MM-DD')
@@ -260,6 +280,7 @@ export function buildDashboard(db: MockDB, year: number, month: number): Dashboa
   }
 }
 
+/** 模拟 GET /api/statistics/month：月度报表（含按星期几的支出分布） */
 export function buildMonthReport(db: MockDB, year: number, month: number): MonthReport {
   const monthStart = dayjs(`${year}-${String(month).padStart(2, '0')}-01`)
   const startDate = monthStart.startOf('month').format('YYYY-MM-DD')
@@ -294,6 +315,7 @@ export function buildMonthReport(db: MockDB, year: number, month: number): Month
   }
 }
 
+/** 模拟 GET /api/statistics/year：年度报表 */
 export function buildYearReport(db: MockDB, year: number): YearReport {
   const startDate = `${year}-01-01`
   const endDate = `${year}-12-31`
@@ -316,6 +338,7 @@ export function buildYearReport(db: MockDB, year: number): YearReport {
   }
 }
 
+/** 模拟 GET /api/statistics/custom：自定义日期区间报表 */
 export function buildCustomReport(db: MockDB, startDate: string, endDate: string): CustomReport {
   const bills = billsInRange(db.bills, startDate, endDate)
   const income = sumAmount(bills, 1)

@@ -1,4 +1,18 @@
 <script setup lang="ts">
+/**
+ * BillFormDialog 账单表单弹窗组件
+ *
+ * 承担新增账单、编辑账单、复制记账三种模式的表单录入与提交。
+ * 内部维护表单状态与校验规则，调用后端创建/更新账单接口，
+ * 保存成功后触发 saved 事件并通过 appStore.bumpBills() 通知全局刷新账单数据。
+ *
+ * @props modelValue 弹窗显隐（支持 v-model）；
+ *        bill 待编辑/复制的账单，不传则为新增；
+ *        defaultType 新增时的默认账单类型（1 收入 / 2 支出，默认支出）；
+ *        mode 显式指定模式，缺省按是否传入 bill 自动推断
+ * @emits update:modelValue 弹窗显隐变化
+ * @emits saved 保存成功后触发，携带后端返回的账单对象
+ */
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -10,6 +24,7 @@ import type { Bill, BillType, Category } from '@/types'
 import { BILL_TYPE } from '@/utils/dict'
 import CategoryIcon from './CategoryIcon.vue'
 
+/** 表单状态：账单类型、金额、分类、账户、日期与备注 */
 interface BillFormState {
   type: BillType
   amount: number | undefined
@@ -39,11 +54,13 @@ const appStore = useAppStore()
 const formRef = ref<FormInstance>()
 const submitting = ref(false)
 
+/** 弹窗显隐双向绑定：读自 modelValue，写时向父组件派发更新 */
 const visible = computed({
   get: () => props.modelValue,
   set: (value) => emit('update:modelValue', value),
 })
 
+/** 表单数据：默认支出类型、日期为今天，打开弹窗时会按需重置或回填 */
 const form = reactive<BillFormState>({
   type: 2,
   amount: undefined,
@@ -53,6 +70,7 @@ const form = reactive<BillFormState>({
   remark: '',
 })
 
+/** 表单校验规则：金额必须大于 0，分类/账户/日期必填 */
 const rules: FormRules<BillFormState> = {
   amount: [
     {
@@ -68,16 +86,21 @@ const rules: FormRules<BillFormState> = {
   billDate: [{ required: true, message: '请选择日期', trigger: 'change' }],
 }
 
+/** 实际生效模式：未显式指定时，传入 bill 视为编辑，否则为新增 */
 const effectiveMode = computed(() => props.mode ?? (props.bill ? 'edit' : 'create'))
+/** 是否为编辑模式（复制记账走新增接口） */
 const isEdit = computed(() => effectiveMode.value === 'edit')
+/** 弹窗标题随模式变化 */
 const dialogTitle = computed(() => {
   if (effectiveMode.value === 'edit') return '编辑账单'
   if (effectiveMode.value === 'copy') return '复制记账'
   return '新增账单'
 })
 
+/** 当前账单类型对应的分类选项（两级树形结构，用于分组下拉） */
 const categoryGroups = computed<Category[]>(() => dict.categoryTree(form.type))
 
+/** 取指定类型下第一个可选分类的 id（优先第一个一级分类的首个子分类） */
 function firstCategoryId(type: BillType): number | undefined {
   const tree = dict.categoryTree(type)
   const first = tree[0]
@@ -97,6 +120,10 @@ function resolveDefaultCategory(type: BillType, preferred?: number | null): numb
   return firstCategoryId(type)
 }
 
+/**
+ * 重置表单为初始状态（新增模式打开时调用）：
+ * 账户取用户偏好中的默认账户，分类取偏好默认分类，均无则取各自第一项
+ */
 function resetForm(): void {
   const type = props.defaultType ?? 2
   form.type = type
@@ -107,6 +134,7 @@ function resetForm(): void {
   form.categoryId = resolveDefaultCategory(type, appStore.preferences.defaultCategoryId)
 }
 
+/** 用已有账单回填表单（编辑 / 复制记账模式打开时调用） */
 function fillForm(bill: Bill): void {
   form.type = bill.type
   form.amount = bill.amount
@@ -116,6 +144,8 @@ function fillForm(bill: Bill): void {
   form.remark = bill.remark ?? ''
 }
 
+// 监听弹窗打开：先确保账户/分类字典数据已加载，
+// 再按模式回填或重置表单，最后清除上一次残留的校验提示
 watch(
   () => props.modelValue,
   async (value) => {
@@ -129,6 +159,7 @@ watch(
   { immediate: true },
 )
 
+// 切换收入/支出类型后，若当前所选分类不属于新类型，则重置为该类型首个分类
 watch(
   () => form.type,
   () => {
@@ -139,12 +170,14 @@ watch(
   },
 )
 
+/** 校验并提交表单：编辑走更新接口，新增/复制走创建接口 */
 async function submit(): Promise<void> {
   if (submitting.value) return
   const valid = await formRef.value?.validate().catch(() => false)
   if (!valid) return
   submitting.value = true
   try {
+    // 组装提交参数：编辑时保留定期账单关联信息，新增时清空
     const payload = {
       type: form.type,
       amount: Number(form.amount),
@@ -155,11 +188,13 @@ async function submit(): Promise<void> {
       recurringBillId: isEdit.value ? (props.bill?.recurringBillId ?? null) : null,
       recurringDate: isEdit.value ? (props.bill?.recurringDate ?? null) : null,
     }
+    // 按模式调用对应接口
     const saved = isEdit.value && props.bill
       ? await updateBill(props.bill.id, payload)
       : await createBill(payload)
     ElMessage.success(isEdit.value ? '账单已更新' : '记账成功')
     emit('saved', saved)
+    // 递增全局账单版本号，监听方（账单列表、首页统计等）自动刷新
     appStore.bumpBills()
     visible.value = false
   } finally {
@@ -167,6 +202,7 @@ async function submit(): Promise<void> {
   }
 }
 
+/** 弹窗完全关闭后重置表单字段，清理残留的校验状态 */
 function handleClosed(): void {
   formRef.value?.resetFields()
 }

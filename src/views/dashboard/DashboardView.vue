@@ -1,4 +1,19 @@
 <script setup lang="ts">
+/**
+ * 首页总览页
+ *
+ * 职责：展示指定月份的收支全貌——顶部统计卡片、每日收支趋势、月度收支对比、
+ * 最近账单、本月预算（含日均可用/剩余天数）、支出分类占比与消费排行。
+ *
+ * 数据来源：GET /api/statistics/dashboard（getDashboard），按 year/month 请求，
+ * 后端统一返回 {code, message, data}，data 即 DashboardData。
+ *
+ * 关键交互：
+ * - 页头月份选择器切换统计月份，watch(month) 自动重新加载
+ * - 账单数据变更（appStore.billVersion 递增）时自动刷新本页
+ * - 趋势图支持「全部 / 收入 / 支出」显示模式切换
+ * - 点击最近账单跳转账单页；预算、报表卡片提供对应管理入口
+ */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import dayjs from 'dayjs'
@@ -25,11 +40,16 @@ const router = useRouter()
 const appStore = useAppStore()
 const dict = useDictStore()
 
+/** 当前查看的统计月份（YYYY-MM），默认本月 */
 const month = ref(currentMonth())
+/** 数据加载中标记，驱动各卡片与图表的 loading 态 */
 const loading = ref(true)
+/** 仪表盘接口返回的完整数据，加载完成前为 null */
 const data = ref<DashboardData | null>(null)
+/** 每日趋势图显示模式：全部 / 仅收入 / 仅支出 */
 const trendMode = ref<'all' | 'income' | 'expense'>('all')
 
+/** 数据未就绪时的空统计占位，避免模板读取到 undefined */
 const emptyOverview: OverviewStat = {
   year: 0,
   month: 0,
@@ -47,11 +67,17 @@ const emptyOverview: OverviewStat = {
   billCount: 0,
 }
 
+/** 本月收支总览（收入/支出/结余/储蓄率/今日收支/上月环比等） */
 const overview = computed<OverviewStat>(() => data.value?.overview ?? emptyOverview)
+/** 最近 10 笔账单 */
 const recentBills = computed(() => data.value?.recentBills ?? [])
+/** 本月分类消费排行 */
 const ranking = computed(() => data.value?.expenseRanking ?? [])
+/** 预算使用明细（总预算 + 各分类预算） */
 const budgetUsage = computed(() => data.value?.budgetUsage ?? [])
+/** 总预算：约定 categoryId === 0 的项为全月总预算 */
 const totalBudget = computed(() => budgetUsage.value.find((item) => item.categoryId === 0) ?? null)
+/** 各分类预算（剔除总预算项） */
 const categoryBudgets = computed(() => budgetUsage.value.filter((item) => item.categoryId !== 0))
 
 /** 只有查看“当前月”时才显示日均可用 / 剩余天数 */
@@ -69,9 +95,12 @@ const dailyAvailable = computed(() => {
   if (remaining <= 0) return 0
   return remaining / daysLeft.value
 })
+/** 本月支出按分类汇总，用于环形占比图 */
 const expenseCategories = computed(() => data.value?.expenseCategories ?? [])
+/** 当前月份的展示文案（如「2026 年 11 月」），用于页头与图表副标题 */
 const monthLabel = computed(() => formatMonthLabel(month.value))
 
+/** 顶部三张统计卡片配置：本月收入/支出/结余，含环比涨跌与上月参考值 */
 const statCards = computed(() => [
   {
     title: '本月收入',
@@ -102,8 +131,10 @@ const statCards = computed(() => [
   },
 ])
 
+/** 储蓄率换算为整数百分比（后端返回小数比例） */
 const savingRatePercent = computed(() => Math.round(overview.value.savingRate * 100))
 
+/** 按当前选中月份拉取仪表盘数据 */
 async function load(): Promise<void> {
   const { year, month: monthValue } = parseMonth(month.value)
   loading.value = true
@@ -114,8 +145,10 @@ async function load(): Promise<void> {
   }
 }
 
+/** 每日收支趋势折线图配置（当月每日收入/支出） */
 const dailyOption = computed<EChartsOption>(() => {
   const trend = data.value?.dailyTrend ?? []
+  // 先定义收入/支出两条系列，末尾再按 trendMode 过滤
   const series = [
     {
       name: '收入',
@@ -137,6 +170,7 @@ const dailyOption = computed<EChartsOption>(() => {
       itemStyle: { color: '#ef4444' },
       areaStyle: { color: areaGradient('#ef4444') },
     },
+    // trendMode 为 'all' 时保留全部系列，否则只保留对应的收入/支出系列
   ].filter((item) => trendMode.value === 'all' || item.name === (trendMode.value === 'income' ? '收入' : '支出'))
 
   return {
@@ -154,6 +188,7 @@ const dailyOption = computed<EChartsOption>(() => {
   }
 })
 
+/** 月度收支对比图配置：当年各月收入/支出柱状图 + 结余折线 */
 const monthlyOption = computed<EChartsOption>(() => {
   const trend = data.value?.monthlyTrend ?? []
   return {
@@ -190,6 +225,7 @@ const monthlyOption = computed<EChartsOption>(() => {
   }
 })
 
+/** 支出分类占比环形图配置，优先使用分类自定义颜色 */
 const pieOption = computed<EChartsOption>(() => ({
   tooltip: { trigger: 'item', formatter: (params: unknown) => pieTooltip(params as never) },
   legend: {
@@ -213,22 +249,30 @@ const pieOption = computed<EChartsOption>(() => ({
   ],
 }))
 
+/** 跳转到账单列表页 */
 function goBills(): void {
   router.push('/bills')
 }
 
+/**
+ * 预算使用比例 → 进度条状态：
+ * ≥100% 已超支（exception）、≥80% 临近超支（warning）、其余正常（success）
+ */
 function progressStatus(percent: number): '' | 'success' | 'exception' | 'warning' {
   if (percent >= 1) return 'exception'
   if (percent >= 0.8) return 'warning'
   return 'success'
 }
 
+// 首次进入：先加载字典（用于分类/账户名称兜底显示），再拉取仪表盘数据
 onMounted(async () => {
   await dict.loadAll()
   await load()
 })
 
+// 切换统计月份时重新加载
 watch(month, load)
+// 账单在其他页面发生增删改（billVersion 变化）时，自动刷新本页数据
 watch(
   () => appStore.billVersion,
   () => load(),
@@ -254,6 +298,7 @@ watch(
       </template>
     </PageHeader>
 
+    <!-- 区块：统计卡片（本月收入/支出/结余、今日收支、储蓄率） -->
     <div class="stat-grid">
       <StatCard
         v-for="card in statCards"
@@ -295,7 +340,9 @@ watch(
     </div>
 
     <div class="dashboard__grid">
+      <!-- 主内容区：趋势图、月度对比、最近账单 -->
       <div class="dashboard__main">
+        <!-- 区块：每日收支趋势（支持 全部/收入/支出 切换） -->
         <ChartPanel
           title="每日收支趋势"
           :subtitle="`${monthLabel} · 共 ${overview.billCount} 笔账单`"
@@ -312,6 +359,7 @@ watch(
           </template>
         </ChartPanel>
 
+        <!-- 区块：月度收支对比 -->
         <ChartPanel
           title="月度收支对比"
           :subtitle="`${overview.year} 年各月收入、支出与结余`"
@@ -320,6 +368,7 @@ watch(
           height="270px"
         />
 
+        <!-- 区块：最近 10 笔账单 -->
         <el-card class="recent-card" shadow="never">
           <template #header>
             <div class="card-head">
@@ -346,6 +395,7 @@ watch(
                 </div>
               </div>
               <div class="recent-item__right">
+                <!-- bill.type === 1 为收入（+），其余为支出（-） -->
                 <div
                   class="recent-item__amount money"
                   :class="bill.type === 1 ? 'text-income' : 'text-expense'"
@@ -360,7 +410,9 @@ watch(
         </el-card>
       </div>
 
+      <!-- 侧边栏：预算、支出占比、消费排行 -->
       <div class="dashboard__aside">
+        <!-- 区块：本月预算（总预算进度 + 日均可用/剩余天数 + 分类预算） -->
         <el-card class="budget-card" shadow="never">
           <template #header>
             <div class="card-head">
@@ -392,6 +444,7 @@ watch(
                 {{ formatPercent(totalBudget.percent) }}
               </span>
             </div>
+            <!-- 仅查看当前月时展示日均可用与剩余天数 -->
             <div v-if="isCurrentMonth" class="budget__daily">
               <template v-if="totalBudget.remaining > 0">
                 日均可用 <strong>¥{{ formatMoney(dailyAvailable) }}</strong> · 还剩 {{ daysLeft }} 天
@@ -411,6 +464,7 @@ watch(
             <el-button type="primary" size="small" @click="router.push('/budgets')">去设置</el-button>
           </el-empty>
 
+          <!-- 分类预算列表：最多展示前 4 项 -->
           <div v-if="categoryBudgets.length" class="budget-list">
             <div v-for="item in categoryBudgets.slice(0, 4)" :key="item.categoryId" class="budget-item">
               <div class="budget-item__line">
@@ -429,6 +483,7 @@ watch(
           </div>
         </el-card>
 
+        <!-- 区块：支出分类占比（环形图，中心为支出合计） -->
         <el-card class="pie-card" shadow="never">
           <template #header>
             <div class="card-head">
@@ -451,6 +506,7 @@ watch(
           />
         </el-card>
 
+        <!-- 区块：本月消费排行榜（TOP 6） -->
         <el-card class="ranking-card" shadow="never">
           <template #header>
             <div class="card-head">

@@ -1,10 +1,19 @@
 <script setup lang="ts">
+/**
+ * 快速记账组件
+ *
+ * 全局悬浮的「记一笔」按钮（FAB），点击后打开记账弹窗，挂载在主布局中全局使用。
+ * 弹窗显隐由 app store 的 quickRecordVisible 统一管理，
+ * 因此顶部导航等其他位置也可以触发同一个弹窗。
+ * 无 props / emits；记账弹窗默认类型为支出（default-type="2"）。
+ */
 import { computed } from 'vue'
 import { useAppStore } from '@/stores/app'
 import BillFormDialog from './BillFormDialog.vue'
 
 const appStore = useAppStore()
 
+/** 弹窗显隐代理：v-model 读写 app store 中的 quickRecordVisible */
 const visible = computed({
   get: () => appStore.quickRecordVisible,
   set: (value: boolean) => {

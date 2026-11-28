@@ -1,3 +1,7 @@
+/**
+ * 账户与转账相关接口
+ * 对应后端前缀：/api/accounts（增删改查 / 资金分布 / 收支明细）、/api/transfers（转账记录）
+ */
 import { del, get, post, put } from './request'
 import type {
   Account,

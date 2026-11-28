@@ -1,3 +1,10 @@
+/**
+ * Mock 层总入口。
+ * 当 VITE_USE_MOCK=true 时，用 mockAdapter 替换 axios 默认 adapter 拦截全部前端请求，
+ * 按下方注册的路由表匹配并使用本地 mock 数据库返回数据，
+ * 模拟后端统一的 {code, message, data} 响应格式。
+ * 真实后端接口前缀为 /api，路由匹配时会先去掉该前缀（见 normalizePath）。
+ */
 import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from 'axios'
 import dayjs from 'dayjs'
 import type {
@@ -42,8 +49,10 @@ import {
   billsInRange,
 } from './statistics'
 
+// 是否启用 mock 模式：为 true 时下方的 mockAdapter 替代真实后端
 export const isMockEnabled = import.meta.env.VITE_USE_MOCK === 'true'
 
+// mock 接口抛出的业务错误，status 用作响应中的业务状态码
 class MockError extends Error {
   status: number
   constructor(message: string, status = 400) {
@@ -52,6 +61,7 @@ class MockError extends Error {
   }
 }
 
+// 路由处理函数：接收 mock 数据库与请求上下文，返回值作为响应中的 data 字段
 type Handler = (ctx: {
   db: MockDB
   params: Record<string, unknown>
@@ -60,18 +70,22 @@ type Handler = (ctx: {
   body: Record<string, unknown>
 }) => unknown
 
+// 路由条目：请求方法 + URL 正则模式 + 处理函数
 interface Route {
   method: string
   pattern: RegExp
   handler: Handler
 }
 
+// 全局路由表，下方各区块依次注册对应业务模块的 mock 路由
 const routes: Route[] = []
 
+// 注册一条 mock 路由，pattern 为正则且全匹配，捕获组作为路径参数传给 handler
 function route(method: string, pattern: string, handler: Handler): void {
   routes.push({ method, pattern: new RegExp(`^${pattern}$`), handler })
 }
 
+// 返回剔除密码字段后的用户信息
 function publicUser(db: MockDB): User {
   const { password: _password, ...rest } = db.user
   return rest
@@ -89,6 +103,7 @@ function findCategory(db: MockDB, id: Id): Category {
   return category
 }
 
+// 为账单补充分类（名称/图标/颜色）与账户名称等展示字段
 function enrichBill(db: MockDB, bill: Bill): Bill {
   const category = db.categories.find((c) => c.id === bill.categoryId)
   const account = db.accounts.find((a) => a.id === bill.accountId)
@@ -101,12 +116,14 @@ function enrichBill(db: MockDB, bill: Bill): Bill {
   }
 }
 
+// 为定期账单规则补充分类与账户名称
 function enrichRecurring(db: MockDB, item: RecurringBill): RecurringBill {
   const category = db.categories.find((c) => c.id === item.categoryId)
   const account = db.accounts.find((a) => a.id === item.accountId)
   return { ...item, categoryName: category?.name ?? null, accountName: account?.name ?? null }
 }
 
+// 对列表做内存分页，返回结构与后端分页接口一致
 function pageOf<T>(list: T[], page = 1, size = 20): PageResult<T> {
   const start = (page - 1) * size
   return { records: list.slice(start, start + size), total: list.length, page, size }
@@ -133,12 +150,14 @@ function asString(value: unknown): string {
   return typeof value === 'string' ? value : value === undefined || value === null ? '' : String(value)
 }
 
+// 取某分类自身及其全部子分类的 id（按父分类筛选时包含子分类）
 function categoryIdsOf(db: MockDB, categoryId: Id): Id[] {
   const ids = [categoryId]
   db.categories.filter((c) => c.parentId === categoryId).forEach((c) => ids.push(c.id))
   return ids
 }
 
+// 按定期账单的周期类型把日期推进一个周期（1=日 / 2=周 / 3=月 / 4=年）
 function advanceDate(date: string, cycleType: number): string {
   const base = dayjs(date)
   if (cycleType === 1) return base.add(1, 'day').format('YYYY-MM-DD')
@@ -149,6 +168,7 @@ function advanceDate(date: string, cycleType: number): string {
 
 /* ------------------------------- 认证 ------------------------------- */
 
+// POST /api/auth/login 登录：校验账号密码并签发 mock token
 route('post', '/auth/login', ({ db, body }) => {
   const username = asString(body.username).trim()
   const password = asString(body.password)
@@ -161,14 +181,18 @@ route('post', '/auth/login', ({ db, body }) => {
   return { token, user: publicUser(db) }
 })
 
+// POST /api/auth/register 注册：演示模式不提供
 route('post', '/auth/register', () => {
   throw new MockError('演示模式仅提供 admin 账号，关闭 Mock 后可使用真实注册接口', 400)
 })
 
+// POST /api/auth/logout 退出登录
 route('post', '/auth/logout', () => null)
 
+// GET /api/auth/profile 获取当前登录用户信息
 route('get', '/auth/profile', ({ db }) => publicUser(db))
 
+// PUT /api/auth/profile 更新个人资料（昵称/头像）
 route('put', '/auth/profile', ({ db, body }) => {
   db.user.nickname = asString(body.nickname) || null
   db.user.avatar = asString(body.avatar) || null
@@ -177,6 +201,7 @@ route('put', '/auth/profile', ({ db, body }) => {
   return publicUser(db)
 })
 
+// PUT /api/auth/password 修改登录密码
 route('put', '/auth/password', ({ db, body }) => {
   if (asString(body.oldPassword) !== db.user.password) {
     throw new MockError('原密码不正确')
@@ -190,6 +215,7 @@ route('put', '/auth/password', ({ db, body }) => {
 
 /* ------------------------------- 账户 ------------------------------- */
 
+// GET /api/accounts/distribution 账户资产分布（供资产占比图使用）
 route('get', '/accounts/distribution', ({ db }) => {
   const balances = computeBalances(db)
   const total = [...balances.values()].reduce((sum, value) => sum + Math.max(value, 0), 0)
@@ -210,6 +236,7 @@ route('get', '/accounts/distribution', ({ db }) => {
     })
 })
 
+// GET /api/accounts 账户列表（支持按状态/类型筛选，附带实时余额）
 route('get', '/accounts', ({ db, query }) => {
   const status = asBool(query.status)
   const type = toOptionalNumber(query.type)
@@ -220,6 +247,7 @@ route('get', '/accounts', ({ db, query }) => {
     .sort((a, b) => a.id - b.id)
 })
 
+// GET /api/accounts/{id}/summary 指定日期范围内的账户收支汇总与账单
 route('get', '/accounts/(\\d+)/summary', ({ db, path, query }) => {
   const id = Number(path[0])
   const account = findAccount(db, id)
@@ -239,8 +267,10 @@ route('get', '/accounts/(\\d+)/summary', ({ db, path, query }) => {
   }
 })
 
+// GET /api/accounts/{id} 账户详情
 route('get', '/accounts/(\\d+)', ({ db, path }) => withBalance(findAccount(db, Number(path[0])), db))
 
+// POST /api/accounts 新建账户
 route('post', '/accounts', ({ db, body }) => {
   const form = body as unknown as AccountForm
   if (!form.name?.trim()) throw new MockError('账户名称不能为空')
@@ -266,6 +296,7 @@ route('post', '/accounts', ({ db, body }) => {
   return account
 })
 
+// PUT /api/accounts/{id} 更新账户
 route('put', '/accounts/(\\d+)', ({ db, path, body }) => {
   const account = findAccount(db, Number(path[0]))
   const form = body as unknown as AccountForm
@@ -287,6 +318,7 @@ route('put', '/accounts/(\\d+)', ({ db, path, body }) => {
   return withBalance(account, db)
 })
 
+// DELETE /api/accounts/{id} 删除账户（已产生账单/转账/定期账单时禁止删除）
 route('delete', '/accounts/(\\d+)', ({ db, path }) => {
   const id = Number(path[0])
   findAccount(db, id)
@@ -303,6 +335,7 @@ route('delete', '/accounts/(\\d+)', ({ db, path }) => {
 
 /* ------------------------------- 分类 ------------------------------- */
 
+// GET /api/categories 分类列表（支持按类型/状态筛选，按排序值排序）
 route('get', '/categories', ({ db, query }) => {
   const type = toOptionalNumber(query.type)
   const status = asBool(query.status)
@@ -313,6 +346,7 @@ route('get', '/categories', ({ db, query }) => {
     .sort((a, b) => a.sort - b.sort || a.id - b.id)
 })
 
+// POST /api/categories 新建分类（同级下不允许重名）
 route('post', '/categories', ({ db, body }) => {
   const form = body as unknown as CategoryForm
   if (!form.name?.trim()) throw new MockError('分类名称不能为空')
@@ -342,6 +376,7 @@ route('post', '/categories', ({ db, body }) => {
   return category
 })
 
+// PUT /api/categories/sort 批量更新分类排序值
 route('put', '/categories/sort', ({ db, body }) => {
   const items = (body as unknown as { items?: { id: Id; sort: number }[] }).items ?? (body as unknown as { id: Id; sort: number }[])
   const list = Array.isArray(items) ? items : []
@@ -353,6 +388,7 @@ route('put', '/categories/sort', ({ db, body }) => {
   return null
 })
 
+// PUT /api/categories/{id} 更新分类
 route('put', '/categories/(\\d+)', ({ db, path, body }) => {
   const category = findCategory(db, Number(path[0]))
   const form = body as unknown as CategoryForm
@@ -376,6 +412,7 @@ route('put', '/categories/(\\d+)', ({ db, path, body }) => {
   return category
 })
 
+// DELETE /api/categories/{id} 删除分类（存在子分类或被账单/预算/定期账单使用时禁止删除）
 route('delete', '/categories/(\\d+)', ({ db, path }) => {
   const id = Number(path[0])
   findCategory(db, id)
@@ -398,6 +435,7 @@ route('delete', '/categories/(\\d+)', ({ db, path }) => {
 
 /* ------------------------------- 账单 ------------------------------- */
 
+// 账单通用查询过滤：处理日期/类型/分类/账户/金额/关键词等条件过滤与排序
 function filterBills(db: MockDB, query: Record<string, unknown>): Bill[] {
   const startDate = asString(query.startDate)
   const endDate = asString(query.endDate)
@@ -441,6 +479,7 @@ function filterBills(db: MockDB, query: Record<string, unknown>): Bill[] {
   return list
 }
 
+// GET /api/bills 账单分页查询
 route('get', '/bills', ({ db, query }) => {
   const page = Math.max(toNumber(query.page, 1), 1)
   const size = Math.max(toNumber(query.size, 20), 1)
@@ -448,6 +487,7 @@ route('get', '/bills', ({ db, query }) => {
   return pageOf(list, page, size)
 })
 
+// GET /api/bills/summary 按相同筛选条件统计账单收支汇总
 route('get', '/bills/summary', ({ db, query }) => {
   const list = filterBills(db, query)
   const income = round2(list.filter((b) => b.type === 1).reduce((sum, b) => sum + b.amount, 0))
@@ -455,12 +495,14 @@ route('get', '/bills/summary', ({ db, query }) => {
   return { income, expense, balance: round2(income - expense), count: list.length }
 })
 
+// GET /api/bills/{id} 账单详情
 route('get', '/bills/(\\d+)', ({ db, path }) => {
   const bill = db.bills.find((b) => b.id === Number(path[0]))
   if (!bill) throw new MockError('账单不存在', 404)
   return enrichBill(db, bill)
 })
 
+// POST /api/bills 新增账单
 route('post', '/bills', ({ db, body }) => {
   const form = body as unknown as BillForm
   validateBill(db, form)
@@ -484,6 +526,7 @@ route('post', '/bills', ({ db, body }) => {
   return enrichBill(db, bill)
 })
 
+// PUT /api/bills/{id} 更新账单
 route('put', '/bills/(\\d+)', ({ db, path, body }) => {
   const bill = db.bills.find((b) => b.id === Number(path[0]))
   if (!bill) throw new MockError('账单不存在', 404)
@@ -502,6 +545,7 @@ route('put', '/bills/(\\d+)', ({ db, path, body }) => {
   return enrichBill(db, bill)
 })
 
+// DELETE /api/bills/{id} 删除账单
 route('delete', '/bills/(\\d+)', ({ db, path }) => {
   const id = Number(path[0])
   if (!db.bills.some((b) => b.id === id)) throw new MockError('账单不存在', 404)
@@ -510,6 +554,7 @@ route('delete', '/bills/(\\d+)', ({ db, path }) => {
   return null
 })
 
+// POST /api/bills/batch-delete 批量删除账单
 route('post', '/bills/batch-delete', ({ db, body }) => {
   const ids = (body.ids as Id[]) ?? []
   db.bills = db.bills.filter((b) => !ids.includes(b.id))
@@ -517,6 +562,7 @@ route('post', '/bills/batch-delete', ({ db, body }) => {
   return null
 })
 
+// POST /api/bills/import 批量导入账单（返回成功/失败条数）
 route('post', '/bills/import', ({ db, body }) => {
   const records = (body.records as BillForm[]) ?? []
   let success = 0
@@ -548,6 +594,7 @@ route('post', '/bills/import', ({ db, body }) => {
   return { success, failed }
 })
 
+// 新增/更新账单的通用校验（日期/金额/分类/账户）
 function validateBill(db: MockDB, form: BillForm): void {
   if (!form.billDate) throw new MockError('请选择账单日期')
   const amount = toNumber(form.amount)
@@ -560,6 +607,7 @@ function validateBill(db: MockDB, form: BillForm): void {
 
 /* ------------------------------- 转账 ------------------------------- */
 
+// GET /api/transfers 转账记录分页查询（支持按账户筛选）
 route('get', '/transfers', ({ db, query }) => {
   const page = Math.max(toNumber(query.page, 1), 1)
   const size = Math.max(toNumber(query.size, 20), 1)
@@ -579,6 +627,7 @@ route('get', '/transfers', ({ db, query }) => {
   )
 })
 
+// POST /api/transfers 新建转账（校验金额与转出账户余额）
 route('post', '/transfers', ({ db, body }) => {
   const form = body as unknown as TransferForm
   const amount = toNumber(form.amount)
@@ -607,6 +656,7 @@ route('post', '/transfers', ({ db, body }) => {
   return transfer
 })
 
+// DELETE /api/transfers/{id} 删除转账记录
 route('delete', '/transfers/(\\d+)', ({ db, path }) => {
   db.transfers = db.transfers.filter((t) => t.id !== Number(path[0]))
   saveDb()
@@ -615,6 +665,7 @@ route('delete', '/transfers/(\\d+)', ({ db, path }) => {
 
 /* ------------------------------- 预算 ------------------------------- */
 
+// GET /api/budgets 获取指定月份的预算使用情况
 route('get', '/budgets', ({ db, query }) => {
   const year = toNumber(query.year, dayjs().year())
   const month = toNumber(query.month, dayjs().month() + 1)
@@ -627,6 +678,7 @@ route('get', '/budgets', ({ db, query }) => {
   return buildBudgetUsage(db, year, month, bills)
 })
 
+// POST /api/budgets 新建预算（同月同分类不可重复）
 route('post', '/budgets', ({ db, body }) => {
   const form = body as unknown as BudgetForm
   if (!(toNumber(form.amount) > 0)) throw new MockError('预算金额必须大于 0')
@@ -650,6 +702,7 @@ route('post', '/budgets', ({ db, body }) => {
   return budget
 })
 
+// PUT /api/budgets/{id} 更新预算金额
 route('put', '/budgets/(\\d+)', ({ db, path, body }) => {
   const budget = db.budgets.find((b) => b.id === Number(path[0]))
   if (!budget) throw new MockError('预算不存在', 404)
@@ -661,12 +714,14 @@ route('put', '/budgets/(\\d+)', ({ db, path, body }) => {
   return budget
 })
 
+// DELETE /api/budgets/{id} 删除预算
 route('delete', '/budgets/(\\d+)', ({ db, path }) => {
   db.budgets = db.budgets.filter((b) => b.id !== Number(path[0]))
   saveDb()
   return null
 })
 
+// POST /api/budgets/copy 复制上月预算到本月（已存在的跳过）
 route('post', '/budgets/copy', ({ db, body }) => {
   const year = toNumber(body.year, dayjs().year())
   const month = toNumber(body.month, dayjs().month() + 1)
@@ -698,6 +753,7 @@ route('post', '/budgets/copy', ({ db, body }) => {
   return { success }
 })
 
+// GET /api/budgets/history 近 12 个月总预算执行历史
 route('get', '/budgets/history', ({ db, query }) => {
   const endYear = toNumber(query.year, dayjs().year())
   const endMonth = toNumber(query.month, 12)
@@ -726,33 +782,39 @@ route('get', '/budgets/history', ({ db, query }) => {
 
 /* ------------------------------- 统计 ------------------------------- */
 
+// GET /api/statistics/dashboard 仪表盘数据（见 statistics.ts 的 buildDashboard）
 route('get', '/statistics/dashboard', ({ db, query }) => {
   const year = toNumber(query.year, dayjs().year())
   const month = toNumber(query.month, dayjs().month() + 1)
   return buildDashboard(db, year, month)
 })
 
+// GET /api/statistics/month 月度报表
 route('get', '/statistics/month', ({ db, query }) => {
   const year = toNumber(query.year, dayjs().year())
   const month = toNumber(query.month, dayjs().month() + 1)
   return buildMonthReport(db, year, month)
 })
 
+// GET /api/statistics/year 年度报表
 route('get', '/statistics/year', ({ db, query }) => {
   const year = toNumber(query.year, dayjs().year())
   return buildYearReport(db, year)
 })
 
+// GET /api/statistics/custom 自定义日期区间报表
 route('get', '/statistics/custom', ({ db, query }) => {
   const startDate = asString(query.startDate) || dayjs().startOf('year').format('YYYY-MM-DD')
   const endDate = asString(query.endDate) || dayjs().format('YYYY-MM-DD')
   return buildCustomReport(db, startDate, endDate)
 })
 
+// POST /api/statistics/refresh 刷新统计缓存（mock 模式无实际操作）
 route('post', '/statistics/refresh', () => null)
 
 /* ------------------------------- 定期账单 ------------------------------- */
 
+// GET /api/recurring-bills 定期账单规则列表（支持按状态/关键词筛选）
 route('get', '/recurring-bills', ({ db, query }) => {
   const status = asBool(query.status)
   const keyword = asString(query.keyword).trim()
@@ -763,6 +825,7 @@ route('get', '/recurring-bills', ({ db, query }) => {
     .sort((a, b) => Number(b.status) - Number(a.status) || a.id - b.id)
 })
 
+// POST /api/recurring-bills 新建定期账单规则
 route('post', '/recurring-bills', ({ db, body }) => {
   const form = body as unknown as RecurringBillForm
   if (!form.name?.trim()) throw new MockError('请输入规则名称')
@@ -792,6 +855,7 @@ route('post', '/recurring-bills', ({ db, body }) => {
   return enrichRecurring(db, item)
 })
 
+// PUT /api/recurring-bills/{id}/status 启用/停用规则
 route('put', '/recurring-bills/(\\d+)/status', ({ db, path, body }) => {
   const item = db.recurring.find((r) => r.id === Number(path[0]))
   if (!item) throw new MockError('规则不存在', 404)
@@ -801,6 +865,7 @@ route('put', '/recurring-bills/(\\d+)/status', ({ db, path, body }) => {
   return null
 })
 
+// POST /api/recurring-bills/{id}/run 手动执行一次：生成账单并把下次执行日期推进一个周期
 route('post', '/recurring-bills/(\\d+)/run', ({ db, path }) => {
   const item = db.recurring.find((r) => r.id === Number(path[0]))
   if (!item) throw new MockError('规则不存在', 404)
@@ -827,6 +892,7 @@ route('post', '/recurring-bills/(\\d+)/run', ({ db, path }) => {
   return enrichBill(db, bill)
 })
 
+// GET /api/recurring-bills/{id}/records 该规则历史生成的账单（分页）
 route('get', '/recurring-bills/(\\d+)/records', ({ db, path, query }) => {
   const id = Number(path[0])
   const page = Math.max(toNumber(query.page, 1), 1)
@@ -838,6 +904,7 @@ route('get', '/recurring-bills/(\\d+)/records', ({ db, path, query }) => {
   return pageOf(list, page, size)
 })
 
+// PUT /api/recurring-bills/{id} 更新定期账单规则
 route('put', '/recurring-bills/(\\d+)', ({ db, path, body }) => {
   const item = db.recurring.find((r) => r.id === Number(path[0]))
   if (!item) throw new MockError('规则不存在', 404)
@@ -863,6 +930,7 @@ route('put', '/recurring-bills/(\\d+)', ({ db, path, body }) => {
   return enrichRecurring(db, item)
 })
 
+// DELETE /api/recurring-bills/{id} 删除定期账单规则
 route('delete', '/recurring-bills/(\\d+)', ({ db, path }) => {
   db.recurring = db.recurring.filter((r) => r.id !== Number(path[0]))
   saveDb()
@@ -871,6 +939,7 @@ route('delete', '/recurring-bills/(\\d+)', ({ db, path }) => {
 
 /* ------------------------------- 数据管理 ------------------------------- */
 
+// 统计各实体数据条数，供数据管理概览使用
 function countData(db: MockDB): DataCounts {
   return {
     bills: db.bills.length,
@@ -882,6 +951,7 @@ function countData(db: MockDB): DataCounts {
   }
 }
 
+// GET /api/data/overview 数据管理概览（数据条数/备份列表/存储占用）
 route('get', '/data/overview', ({ db }) => ({
   counts: countData(db),
   lastBackupTime: db.lastBackupTime,
@@ -889,6 +959,7 @@ route('get', '/data/overview', ({ db }) => ({
   dbSize: new Blob([localStorage.getItem('myfinance_mock_db_v1') ?? '']).size,
 }))
 
+// POST /api/data/backup 创建备份记录（mock 模式仅记录元数据，不真正导出文件）
 route('post', '/data/backup', ({ db, body }) => {
   const now = dayjs()
   const snapshot = {
@@ -913,18 +984,21 @@ route('post', '/data/backup', ({ db, body }) => {
   return record
 })
 
+// DELETE /api/data/backup/{id} 删除备份记录
 route('delete', '/data/backup/([\\w-]+)', ({ db, path }) => {
   db.backups = db.backups.filter((b) => b.id !== path[0])
   saveDb()
   return null
 })
 
+// POST /api/data/restore/{id} 从备份恢复（mock 模式仅落盘当前状态）
 route('post', '/data/restore/([\\w-]+)', ({ db, path }) => {
   if (!db.backups.some((b) => b.id === path[0])) throw new MockError('备份记录不存在', 404)
   saveDb()
   return null
 })
 
+// GET /api/data/snapshot 导出全量数据快照
 route('get', '/data/snapshot', ({ db }) => ({
   accounts: db.accounts,
   categories: db.categories,
@@ -935,6 +1009,7 @@ route('get', '/data/snapshot', ({ db }) => ({
   configs: db.configs,
 }))
 
+// POST /api/data/snapshot 用快照数据覆盖恢复
 route('post', '/data/snapshot', ({ db, body }) => {
   db.accounts = (body.accounts as Account[]) ?? db.accounts
   db.categories = (body.categories as Category[]) ?? db.categories
@@ -949,8 +1024,10 @@ route('post', '/data/snapshot', ({ db, body }) => {
 
 /* ------------------------------- 设置 ------------------------------- */
 
+// GET /api/settings 获取全部系统设置
 route('get', '/settings', ({ db }) => db.configs)
 
+// PUT /api/settings 批量更新系统设置（不存在则新增）
 route('put', '/settings', ({ db, body }) => {
   const items = Array.isArray(body) ? (body as { configKey: string; configValue: string }[]) : []
   items.forEach((item) => {
@@ -973,6 +1050,7 @@ route('put', '/settings', ({ db, body }) => {
   return null
 })
 
+// GET /api/system/info 系统信息（用于关于页面）
 route('get', '/system/info', () => ({
   appName: 'MyFinance',
   version: '1.0.0',
@@ -985,6 +1063,7 @@ route('get', '/system/info', () => ({
 
 /* ------------------------------- 适配器 ------------------------------- */
 
+// 把请求体解析为对象（兼容 JSON 字符串与对象两种形式）
 function parseBody(config: InternalAxiosRequestConfig): Record<string, unknown> {
   const data = config.data as unknown
   if (!data) return {}
@@ -999,6 +1078,7 @@ function parseBody(config: InternalAxiosRequestConfig): Record<string, unknown> 
   return {}
 }
 
+// 构造后端统一 {code, message, data} 格式的 axios 响应
 function result<T>(config: InternalAxiosRequestConfig, data: T, status = 200, code = 200, message = 'ok'): AxiosResponse {
   return {
     data: { code, message, data },
@@ -1009,6 +1089,7 @@ function result<T>(config: InternalAxiosRequestConfig, data: T, status = 200, co
   }
 }
 
+// 规范化请求 URL：去掉域名与 /api 前缀、去掉查询串，保留用于路由匹配的路径
 function normalizePath(url: string | undefined): string {
   const raw = (url ?? '').replace(/^https?:\/\/[^/]+/, '')
   const withoutBase = raw.replace(/^\/api/, '')
@@ -1016,16 +1097,24 @@ function normalizePath(url: string | undefined): string {
   return clean.startsWith('/') ? clean : `/${clean}`
 }
 
+/**
+ * Mock 核心：替换 axios adapter 拦截所有请求。
+ * 流程：模拟网络延迟 → 校验 token → 按路由表匹配并执行 handler →
+ * 返回后端统一 {code, message, data} 格式的响应；
+ * handler 抛出 MockError 时转换为业务错误码（HTTP 状态仍为 200）。
+ */
 export const mockAdapter: AxiosAdapter = async (config) => {
   const method = (config.method ?? 'get').toLowerCase()
   const path = normalizePath(config.url)
   const query = (config.params ?? {}) as Record<string, unknown>
   const body = parseBody(config)
 
+  // 模拟网络延迟
   await new Promise((resolve) => setTimeout(resolve, 120 + Math.random() * 220))
 
   const db = loadDb()
 
+  // 登录校验：公开接口放行，其余需携带有效 token
   const isPublic = path === '/auth/login' || path === '/auth/register' || path === '/system/info'
   const authorization = String(config.headers?.Authorization ?? '')
   const token = authorization.replace(/^Bearer\s+/i, '')
@@ -1033,6 +1122,7 @@ export const mockAdapter: AxiosAdapter = async (config) => {
     return result(config, null, 401, 401, '登录状态已失效，请重新登录')
   }
 
+  // 按注册顺序匹配路由表，命中即执行对应 handler
   for (const item of routes) {
     if (item.method !== method) continue
     const match = item.pattern.exec(path)
@@ -1042,13 +1132,16 @@ export const mockAdapter: AxiosAdapter = async (config) => {
       const data = item.handler({ db, params: query, query, path: segments, body })
       return result(config, data)
     } catch (error) {
+      // 业务错误：转换为业务失败码返回
       const err = error as MockError
       return result(config, null, 200, err.status ?? 400, err.message || '操作失败')
     }
   }
 
+  // 未命中任何路由：返回 404 业务码提示该接口未在 mock 中实现
   return result(config, null, 200, 404, `Mock 未实现的接口：${method.toUpperCase()} ${path}`)
 }
 
+// 对外转存数据库工具，供外部重置演示数据等场景使用
 export { resetDb, buildSeed }
 export type { MockDB }

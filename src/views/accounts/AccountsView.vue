@@ -1,4 +1,17 @@
 <script setup lang="ts">
+/**
+ * 账户管理页
+ *
+ * 页面职责：
+ * - 账户卡片列表：展示当前余额/初始余额/类型/状态，支持启用与停用切换
+ * - 资产概览：资产总额、账户数量、本月收入/支出统计卡片
+ * - 资金分布：按当前余额统计的环形图与余额排行（仅启用账户，负余额按 0 计入）
+ * - 账户维护：新增 / 编辑 / 删除账户（已产生账单或转账的账户不可删除，可停用）
+ * - 账户转账：账户间资金转移，转账不计入收入或支出
+ * - 收支明细：按日期区间查看单个账户的收支汇总与账单列表
+ *
+ * 余额口径：初始余额 + 收入 − 支出 + 转入 − 转出
+ */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import dayjs from 'dayjs'
 import type { EChartsOption } from 'echarts'
@@ -49,6 +62,7 @@ const dict = useDictStore()
 /** 账户图标兜底映射：兼容历史数据里项目图标库不存在的图标名 */
 const ICON_ALIASES: Record<string, string> = { BankCard: 'CreditCard' }
 
+/** 解析账户图标名：空值回退为 Wallet，历史图标名通过别名映射兜底 */
 function resolveIcon(icon: string | null | undefined): string {
   if (!icon) return 'Wallet'
   return ICON_ALIASES[icon] ?? icon
@@ -62,32 +76,45 @@ const currencyOptions = [
   { label: '日元 JPY', value: 'JPY' },
 ]
 
+/** 全部账户（启用在前、停用在后，见 loadAccounts） */
 const accounts = ref<Account[]>([])
+/** 账户资金分布：后端按账户聚合的余额占比数据，用于环形图与排行 */
 const distribution = ref<AccountStatItem[]>([])
+/** 本月收支报表（月初至今），用于统计卡片 */
 const monthReport = ref<CustomReport | null>(null)
+/** 页面整体加载状态 */
 const loading = ref(true)
 
+/** 转账记录列表及分页状态（默认每页 8 条） */
 const transfers = ref<Transfer[]>([])
 const transferTotal = ref(0)
 const transferPage = ref(1)
 const transferSize = ref(8)
 const transferLoading = ref(false)
 
+/** 启用中的账户（停用账户不计入资产，也不能用于记账和转账） */
 const activeAccounts = computed(() => accounts.value.filter((item) => item.status))
+/** 资产总额：所有启用账户当前余额之和 */
 const totalAssets = computed(() =>
   activeAccounts.value.reduce((sum, item) => sum + Number(item.currentBalance || 0), 0),
 )
+/** 本月收入（月初至今） */
 const monthIncome = computed(() => monthReport.value?.income ?? 0)
+/** 本月支出（月初至今） */
 const monthExpense = computed(() => monthReport.value?.expense ?? 0)
 const monthStartLabel = dayjs().startOf('month').format('M月D日')
 const todayLabel = dayjs().format('M月D日')
 
+/** 余额为正的账户分布（环形图与排行只统计正余额账户） */
 const positiveDistribution = computed(() => distribution.value.filter((item) => item.amount > 0))
+/** 负余额账户数量，用于图表下方提示文案 */
 const negativeCount = computed(() => distribution.value.filter((item) => item.amount < 0).length)
+/** 余额排行：按金额降序取前 6 名 */
 const assetRanking = computed(() =>
   positiveDistribution.value.slice().sort((a, b) => b.amount - a.amount).slice(0, 6),
 )
 
+/** 资金分布环形图配置：扇区颜色优先取账户主题色，缺省按调色板顺序取色 */
 const pieOption = computed<EChartsOption>(() => ({
   tooltip: { trigger: 'item', formatter: (params: unknown) => pieTooltip(params as never) },
   legend: {
@@ -113,6 +140,7 @@ const pieOption = computed<EChartsOption>(() => ({
   ],
 }))
 
+/** 加载全部账户：启用与停用分开请求，拼接后启用账户排在前面 */
 async function loadAccounts(): Promise<void> {
   const [enabled, disabled] = await Promise.all([
     listAccounts({ status: true }),
@@ -121,10 +149,12 @@ async function loadAccounts(): Promise<void> {
   accounts.value = [...enabled, ...disabled]
 }
 
+/** 加载账户资金分布 */
 async function loadDistribution(): Promise<void> {
   distribution.value = await getAccountDistribution()
 }
 
+/** 加载本月收支报表（本月 1 日至今天） */
 async function loadMonthReport(): Promise<void> {
   monthReport.value = await getCustomReport({
     startDate: dayjs().startOf('month').format('YYYY-MM-DD'),
@@ -132,11 +162,13 @@ async function loadMonthReport(): Promise<void> {
   })
 }
 
+/** 加载转账记录（分页） */
 async function loadTransfers(): Promise<void> {
   transferLoading.value = true
   try {
     let result = await listTransfers({ page: transferPage.value, size: transferSize.value })
     const lastPage = Math.max(Math.ceil(result.total / transferSize.value), 1)
+    // 删除记录后当前页可能超出最后一页：回退到最后一页重新请求
     if (result.records.length === 0 && transferPage.value > lastPage) {
       transferPage.value = lastPage
       result = await listTransfers({ page: transferPage.value, size: transferSize.value })
@@ -148,6 +180,7 @@ async function loadTransfers(): Promise<void> {
   }
 }
 
+/** 首次进入 / 手动刷新：并行加载页面全部数据 */
 async function refreshAll(): Promise<void> {
   loading.value = true
   try {
@@ -159,6 +192,7 @@ async function refreshAll(): Promise<void> {
   }
 }
 
+/** 账户增删改后的局部刷新：账户列表、资金分布，以及全局字典中的账户缓存 */
 async function refreshAfterChange(): Promise<void> {
   try {
     await Promise.all([loadAccounts(), loadDistribution(), dict.loadAccounts(true)])
@@ -167,6 +201,7 @@ async function refreshAfterChange(): Promise<void> {
   }
 }
 
+/** 切换转账列表每页条数：回到第一页重新加载 */
 function onTransferSizeChange(): void {
   transferPage.value = 1
   void loadTransfers()
@@ -174,6 +209,7 @@ function onTransferSizeChange(): void {
 
 /* ------------------------------ 账户表单 ------------------------------ */
 
+/** 账户表单本地状态：id 为 null 表示新增，否则为编辑 */
 interface AccountFormState {
   id: Id | null
   name: string
@@ -186,6 +222,7 @@ interface AccountFormState {
   status: boolean
 }
 
+/** 账户表单初始值（类型默认现金、币种默认 CNY） */
 function emptyAccountForm(): AccountFormState {
   return {
     id: null,
@@ -200,11 +237,14 @@ function emptyAccountForm(): AccountFormState {
   }
 }
 
+/** 账户弹窗显隐与保存状态 */
 const accountDialog = ref(false)
 const accountSaving = ref(false)
 const accountFormRef = ref<FormInstance>()
+/** 账户表单响应式状态（弹窗打开期间直接双向绑定） */
 const form = reactive<AccountFormState>(emptyAccountForm())
 
+/** 账户表单校验规则 */
 const accountRules: FormRules = {
   name: [
     { required: true, message: '请输入账户名称', trigger: 'blur' },
@@ -215,11 +255,13 @@ const accountRules: FormRules = {
   initialBalance: [{ required: true, message: '请输入初始余额', trigger: 'blur' }],
 }
 
+/** 打开新增账户弹窗 */
 function openCreate(): void {
   Object.assign(form, emptyAccountForm())
   accountDialog.value = true
 }
 
+/** 打开编辑账户弹窗：用账户现有数据回填表单 */
 function openEdit(account: Account): void {
   Object.assign(form, {
     id: account.id,
@@ -235,11 +277,13 @@ function openEdit(account: Account): void {
   accountDialog.value = true
 }
 
+/** 弹窗关闭回调：重置表单并清除校验提示 */
 function resetAccountForm(): void {
   Object.assign(form, emptyAccountForm())
   accountFormRef.value?.clearValidate()
 }
 
+/** 组装提交后端的账户数据：空字符串统一转为 null，status 可被显式覆盖 */
 function buildAccountPayload(status?: boolean): AccountForm {
   return {
     name: form.name.trim(),
@@ -253,6 +297,7 @@ function buildAccountPayload(status?: boolean): AccountForm {
   }
 }
 
+/** 提交账户表单：校验通过后按 id 区分新增 / 编辑，成功后刷新页面数据 */
 async function submitAccount(): Promise<void> {
   const instance = accountFormRef.value
   if (!instance) return
@@ -279,6 +324,7 @@ async function submitAccount(): Promise<void> {
   }
 }
 
+/** 启用 / 停用账户：后端接口为全量更新，因此需携带完整账户字段 */
 async function toggleStatus(account: Account, value: boolean): Promise<void> {
   const payload: AccountForm = {
     name: account.name,
@@ -300,10 +346,12 @@ async function toggleStatus(account: Account, value: boolean): Promise<void> {
   }
 }
 
+/** 卡片上启用/停用开关的 change 入口（el-switch 的值可能是 boolean | string | number） */
 function onStatusChange(account: Account, value: boolean | string | number): void {
   void toggleStatus(account, Boolean(value))
 }
 
+/** 删除账户：先二次确认；已产生账单或转账的账户会被后端拒绝删除 */
 async function removeAccount(account: Account): Promise<void> {
   try {
     await ElMessageBox.confirm(
@@ -325,6 +373,7 @@ async function removeAccount(account: Account): Promise<void> {
 
 /* ------------------------------ 转账 ------------------------------ */
 
+/** 转账表单本地状态 */
 interface TransferFormState {
   fromAccountId: Id | null
   toAccountId: Id | null
@@ -333,6 +382,7 @@ interface TransferFormState {
   remark: string
 }
 
+/** 转账表单初始值：默认金额 100、日期今天 */
 function emptyTransferForm(): TransferFormState {
   return {
     fromAccountId: null,
@@ -343,15 +393,18 @@ function emptyTransferForm(): TransferFormState {
   }
 }
 
+/** 转账弹窗显隐与保存状态 */
 const transferDialog = ref(false)
 const transferSaving = ref(false)
 const transferFormRef = ref<FormInstance>()
 const transferForm = reactive<TransferFormState>(emptyTransferForm())
 
+/** 转出账户当前余额：用于金额上限校验与表单提示 */
 const fromBalance = computed(
   () => activeAccounts.value.find((item) => item.id === transferForm.fromAccountId)?.currentBalance ?? 0,
 )
 
+/** 转账校验规则：转入账户不能等于转出账户；金额须大于 0 且不超过转出账户余额 */
 const transferRules: FormRules = {
   fromAccountId: [{ required: true, message: '请选择转出账户', trigger: 'change' }],
   toAccountId: [
@@ -388,16 +441,19 @@ const transferRules: FormRules = {
   transferDate: [{ required: true, message: '请选择转账日期', trigger: 'change' }],
 }
 
+/** 打开转账弹窗 */
 function openTransfer(): void {
   Object.assign(transferForm, emptyTransferForm())
   transferDialog.value = true
 }
 
+/** 弹窗关闭回调：重置转账表单并清除校验提示 */
 function resetTransferForm(): void {
   Object.assign(transferForm, emptyTransferForm())
   transferFormRef.value?.clearValidate()
 }
 
+/** 提交转账：成功后账户余额由后端更新，前端同步刷新账户、分布与转账列表 */
 async function submitTransfer(): Promise<void> {
   const instance = transferFormRef.value
   if (!instance) return
@@ -428,6 +484,7 @@ async function submitTransfer(): Promise<void> {
   }
 }
 
+/** 删除转账记录：二次确认，删除后两个账户的余额同步还原 */
 async function removeTransfer(item: Transfer): Promise<void> {
   const route = `${item.fromAccountName || dict.accountName(item.fromAccountId)} → ${
     item.toAccountName || dict.accountName(item.toAccountId)
@@ -452,6 +509,7 @@ async function removeTransfer(item: Transfer): Promise<void> {
 
 /* ------------------------------ 账户明细 ------------------------------ */
 
+/** 账户明细聚合数据：区间收支汇总 + 账单列表 + 账户最新信息 */
 interface AccountSummary {
   account: Account
   income: number
@@ -460,15 +518,20 @@ interface AccountSummary {
   bills: Bill[]
 }
 
+/** 明细抽屉显隐与加载状态 */
 const detailVisible = ref(false)
 const detailLoading = ref(false)
+/** 当前查看明细的账户 */
 const detailAccount = ref<Account | null>(null)
+/** 明细查询结果 */
 const summary = ref<AccountSummary | null>(null)
+/** 明细查询日期区间，默认本月月初至今 */
 const detailRange = ref<[string, string] | null>([
   dayjs().startOf('month').format('YYYY-MM-DD'),
   today(),
 ])
 
+/** 按当前日期区间加载账户收支明细 */
 async function loadDetail(): Promise<void> {
   const account = detailAccount.value
   if (!account) return
@@ -485,6 +548,7 @@ async function loadDetail(): Promise<void> {
   }
 }
 
+/** 打开账户明细抽屉并加载默认区间数据 */
 function openDetail(account: Account): void {
   detailAccount.value = account
   summary.value = null
@@ -492,10 +556,12 @@ function openDetail(account: Account): void {
   void loadDetail()
 }
 
+// 抽屉打开期间切换日期区间时重新查询明细
 watch(detailRange, () => {
   if (detailVisible.value) void loadDetail()
 })
 
+// 初始化：先加载全局字典（分类、账户等），再加载页面数据
 onMounted(async () => {
   await dict.loadAll()
   await refreshAll()
@@ -504,6 +570,7 @@ onMounted(async () => {
 
 <template>
   <div class="accounts">
+    <!-- 区块：页面头部（标题 + 刷新/账户转账/新增账户按钮） -->
     <PageHeader title="账户管理" desc="管理现金、银行卡与第三方钱包，掌握每个账户的资金流向">
       <template #actions>
         <el-button :loading="loading" @click="refreshAll">
@@ -521,6 +588,7 @@ onMounted(async () => {
       </template>
     </PageHeader>
 
+    <!-- 区块：统计卡片（资产总额 / 账户数量 / 本月收入 / 本月支出） -->
     <div class="stat-grid">
       <StatCard
         title="资产总额"
@@ -557,6 +625,7 @@ onMounted(async () => {
       />
     </div>
 
+    <!-- 区块：账户卡片列表（启用/停用开关、明细/编辑/删除操作） -->
     <section class="account-section">
       <div class="section-head">
         <div>
@@ -638,7 +707,9 @@ onMounted(async () => {
       </div>
     </section>
 
+    <!-- 区块：转账记录（左）+ 资金分布与余额排行（右） -->
     <div class="accounts__grid">
+      <!-- 转账记录卡片：列表 + 分页 -->
       <el-card class="transfer-card" shadow="never">
         <template #header>
           <div class="card-head">
@@ -712,6 +783,7 @@ onMounted(async () => {
         </div>
       </el-card>
 
+      <!-- 右侧栏：资金分布环形图 + 账户余额排行 -->
       <div class="accounts__aside">
         <div class="pie-wrap">
           <ChartPanel
@@ -1304,6 +1376,7 @@ onMounted(async () => {
   color: var(--mf-text-muted);
 }
 
+/* 环形图中心的总资产浮层：绝对定位覆盖在图表中央，不拦截鼠标事件 */
 .pie-center {
   position: absolute;
   top: 59%;

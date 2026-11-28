@@ -1,11 +1,19 @@
+/**
+ * 统计相关类型：后端聚合统计接口返回的结构
+ * 涵盖总览、收支趋势、分类 / 账户统计、预算使用、报表与数据管理
+ */
 import type { Id } from './common'
 import type { Bill } from './entity'
 
 /** 账单筛选结果合计 */
 export interface BillSummary {
+  /** 收入合计 */
   income: number
+  /** 支出合计 */
   expense: number
+  /** 结余（收入 - 支出） */
   balance: number
+  /** 账单笔数 */
   count: number
 }
 
@@ -25,12 +33,15 @@ export interface BillSummary {
   /** 环比变化，正负百分比，如 12.5 表示增长 12.5% */
   incomeChange: number
   expenseChange: number
+  /** 本月账单笔数 */
   billCount: number
 }
 
 /** 每日收支趋势 */
 export interface DailyTrendItem {
+  /** 日期 yyyy-MM-dd */
   date: string
+  /** 坐标轴显示文本 */
   label: string
   income: number
   expense: number
@@ -38,7 +49,9 @@ export interface DailyTrendItem {
 
 /** 月度收支对比 */
 export interface MonthlyTrendItem {
+  /** 月份（1-12） */
   month: number
+  /** 坐标轴显示文本 */
   label: string
   income: number
   expense: number
@@ -51,7 +64,9 @@ export interface CategoryStatItem {
   categoryName: string
   icon: string | null
   color: string | null
+  /** 金额合计 */
   amount: number
+  /** 账单笔数 */
   count: number
   /** 占比：0 ~ 1 */
   percent: number
@@ -64,13 +79,17 @@ export interface AccountStatItem {
   color: string | null
   income: number
   expense: number
+  /** 发生额合计 */
   amount: number
+  /** 账单笔数 */
   count: number
+  /** 占比：0 ~ 1 */
   percent: number
 }
 
 /** 预算使用情况 */
 export interface BudgetUsageItem {
+  /** 预算ID，该分类未设置预算时为 null */
   id: Id | null
   categoryId: Id
   categoryName: string
@@ -78,11 +97,15 @@ export interface BudgetUsageItem {
   color: string | null
   year: number
   month: number
+  /** 预算金额 */
   amount: number
+  /** 已使用金额 */
   used: number
+  /** 剩余金额 */
   remaining: number
   /** 0 ~ 1 及以上，超出预算会大于 1 */
   percent: number
+  /** 是否超出预算 */
   over: boolean
 }
 
@@ -112,6 +135,7 @@ export interface MonthReport {
   dailyTrend: DailyTrendItem[]
   expenseCategories: CategoryStatItem[]
   incomeCategories: CategoryStatItem[]
+  /** 按星期几的支出分布 */
   weekdayExpense: { label: string; amount: number }[]
 }
 
@@ -148,6 +172,7 @@ export interface BudgetHistoryItem {
   month: number
   amount: number
   used: number
+  /** 预算使用率，超支时可能大于 1 */
   percent: number
 }
 
@@ -165,6 +190,7 @@ export interface DataCounts {
 export interface BackupRecord {
   id: string
   fileName: string
+  /** 文件大小（字节） */
   size: number
   createTime: string
   remark?: string | null
@@ -175,5 +201,6 @@ export interface DataOverview {
   counts: DataCounts
   lastBackupTime: string | null
   backups: BackupRecord[]
+  /** 数据库文件大小（字节） */
   dbSize?: number
 }

@@ -1,3 +1,7 @@
+/**
+ * 收支分类相关接口
+ * 对应后端前缀：/api/categories（增删改查 / 批量更新排序）
+ */
 import { del, get, post, put } from './request'
 import type { Category, CategoryForm, CategoryType, Id } from '@/types'
 

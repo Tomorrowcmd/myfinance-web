@@ -1,3 +1,7 @@
+/**
+ * 统计相关接口（自定义区间）
+ * 对应后端前缀：/api/statistics（自定义区间报表 / 统计缓存刷新）
+ */
 import { get, post } from './request'
 import type { CustomReport, DateRangeQuery } from '@/types'
 

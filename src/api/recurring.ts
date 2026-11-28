@@ -1,3 +1,7 @@
+/**
+ * 定期账单规则相关接口
+ * 对应后端前缀：/api/recurring-bills（规则增删改查 / 暂停恢复 / 手动执行 / 生成记录）
+ */
 import { del, get, post, put } from './request'
 import type {
   Bill,

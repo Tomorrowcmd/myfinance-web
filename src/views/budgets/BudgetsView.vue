@@ -1,4 +1,16 @@
 <script setup lang="ts">
+/**
+ * 预算管理页
+ *
+ * 职责：展示月度预算列表与使用进度（总预算 + 各分类预算），支持新增/编辑/删除预算、
+ * 复制上月预算、一键创建示例预算，并以图表展示近 12 个月预算与实际支出对比。
+ * 数据来源：/api 预算相关接口（listBudgets / createBudget / updateBudget /
+ * deleteBudget / copyLastMonthBudget / getBudgetHistory）。
+ * 业务口径：category_id=0 表示总预算，总预算始终排在最前；
+ * 预算使用量 = 该分类（含子分类）当月支出合计，由后端计算后返回。
+ * 关键交互：切换月份自动重载数据；账单发生变化（appStore.billVersion 递增）时
+ * 预算使用量随之自动刷新。
+ */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -27,6 +39,7 @@ import StatCard from '@/components/StatCard.vue'
 import ChartPanel from '@/components/ChartPanel.vue'
 import CategoryIcon from '@/components/CategoryIcon.vue'
 
+/** 新增/编辑预算弹窗的表单状态 */
 interface BudgetFormState {
   categoryId: Id
   amount: number
@@ -34,6 +47,7 @@ interface BudgetFormState {
   month: string
 }
 
+/** 「一键创建示例预算」的预设数据，支出分类按顶级分类名称匹配 */
 const SEED_BUDGETS: { name: string; amount: number }[] = [
   { name: '总预算', amount: 8000 },
   { name: '餐饮', amount: 2000 },
@@ -45,6 +59,7 @@ const SEED_BUDGETS: { name: string; amount: number }[] = [
 const appStore = useAppStore()
 const dict = useDictStore()
 
+/** 页面当前选中月份（yyyy-MM），切换月份会自动重载预算与历史数据 */
 const month = ref(currentMonth())
 const loading = ref(true)
 const historyLoading = ref(false)
@@ -52,12 +67,16 @@ const copying = ref(false)
 const seeding = ref(false)
 const dialogVisible = ref(false)
 const submitting = ref(false)
+/** 正在编辑的预算记录 id，null 表示新增 */
 const editingId = ref<Id | null>(null)
 const formRef = ref<FormInstance>()
 
+/** 当月预算使用列表（总预算 + 各分类），含后端计算的已用金额、使用率与超支状态 */
 const usage = ref<BudgetUsageItem[]>([])
+/** 以当前月份为基准的近 12 个月预算执行历史，用于渲染对比图表 */
 const history = ref<BudgetHistoryItem[]>([])
 
+/** 弹窗表单数据，编辑时分类与月份只读 */
 const form = reactive<BudgetFormState>({
   categoryId: 0,
   amount: 1000,
@@ -68,14 +87,19 @@ const rules: FormRules = {
   amount: [{ required: true, message: '请输入预算金额', trigger: 'blur' }],
 }
 
+/** 页面月份的中文标签，如「2026年11月」 */
 const monthLabel = computed(() => formatMonthLabel(month.value))
+/** 表单月份的中文标签，编辑时只读展示 */
 const formMonthLabel = computed(() => formatMonthLabel(form.month))
 
+/** 当月总预算项（categoryId=0），未设置时为 null */
 const totalBudget = computed(() => usage.value.find((item) => item.categoryId === 0) ?? null)
+/** 是否真实存在总预算记录（id 为 null 时表示是分类预算合计出的虚拟项） */
 const hasTotalBudget = computed(() => {
   const target = totalBudget.value
   return !!target && target.id !== null
 })
+/** 各分类预算列表（不含总预算） */
 const categoryBudgets = computed(() => usage.value.filter((item) => item.categoryId !== 0))
 
 /** 优先使用总预算，未设置时按分类预算合计兜底 */
@@ -100,9 +124,12 @@ const summary = computed<BudgetUsageItem>(() => {
   }
 })
 
+/** 总预算是否已超支 */
 const overBudget = computed(() => summary.value.over)
+/** 总预算使用率文本 */
 const percentText = computed(() => formatPercent(summary.value.percent))
 
+/** 顶部三张统计卡配置：总预算 / 已使用 / 剩余 */
 const statCards = computed(() => [
   {
     title: '本月总预算',
@@ -129,6 +156,7 @@ const statCards = computed(() => [
   },
 ])
 
+/** 弹窗分类下拉选项：总预算（value=0）固定在最前，其后为支出类顶级分类及其子分类 */
 const categoryOptions = computed(() => {
   const options: { label: string; value: Id; depth: number }[] = [
     { label: '总预算', value: 0, depth: 0 },
@@ -142,19 +170,23 @@ const categoryOptions = computed(() => {
   return options
 })
 
+/** 是否存在有效的预算历史（金额全为 0 的记录视为无） */
 const hasHistory = computed(() => history.value.some((item) => item.amount > 0 || item.used > 0))
 
+/** 进度条状态：≥100% 超支、≥80% 接近上限预警、其余正常 */
 function progressStatus(percent: number): 'success' | 'warning' | 'exception' {
   if (percent >= 1) return 'exception'
   if (percent >= 0.8) return 'warning'
   return 'success'
 }
 
+/** 将使用率换算为进度条百分比，并限制在 0-100 之间 */
 function progressValue(percent: number): number {
   const value = Math.round(percent * 100)
   return Math.min(Math.max(Number.isFinite(value) ? value : 0, 0), 100)
 }
 
+/** 加载当月预算使用列表 */
 async function loadUsage(): Promise<void> {
   const { year, month: monthValue } = parseMonth(month.value)
   loading.value = true
@@ -167,6 +199,7 @@ async function loadUsage(): Promise<void> {
   }
 }
 
+/** 加载近 12 个月预算执行历史 */
 async function loadHistory(): Promise<void> {
   const { year, month: monthValue } = parseMonth(month.value)
   historyLoading.value = true
@@ -179,10 +212,12 @@ async function loadHistory(): Promise<void> {
   }
 }
 
+/** 并行加载预算使用与历史数据 */
 async function loadAll(): Promise<void> {
   await Promise.all([loadUsage(), loadHistory()])
 }
 
+/** 以指定分类与金额初始化表单并打开弹窗 */
 function openBudgetDialog(categoryId: Id, amount = 1000): void {
   editingId.value = null
   form.categoryId = categoryId
@@ -199,10 +234,12 @@ function openCreate(): void {
   openBudgetDialog(targetId, targetId === 0 ? 8000 : 1000)
 }
 
+/** 打开新增总预算弹窗 */
 function openCreateTotal(): void {
   openBudgetDialog(0, 8000)
 }
 
+/** 打开编辑预算弹窗（编辑时分类与月份只读） */
 function openEdit(item: BudgetUsageItem): void {
   if (item.id === null) return
   editingId.value = item.id
@@ -212,16 +249,19 @@ function openEdit(item: BudgetUsageItem): void {
   dialogVisible.value = true
 }
 
+/** 打开总预算的编辑弹窗 */
 function openEditTotal(): void {
   const target = totalBudget.value
   if (target) openEdit(target)
 }
 
+/** 删除总预算 */
 function handleDeleteTotal(): void {
   const target = totalBudget.value
   if (target) void handleDelete(target)
 }
 
+/** 提交预算表单：校验通过后按 editingId 决定创建或更新 */
 async function submit(): Promise<void> {
   const valid = await formRef.value?.validate().catch(() => false)
   if (!valid) return
@@ -266,6 +306,7 @@ async function submit(): Promise<void> {
   }
 }
 
+/** 将上月预算批量复制到当前月份 */
 async function handleCopy(): Promise<void> {
   const { year, month: monthValue } = parseMonth(month.value)
   copying.value = true
@@ -280,6 +321,7 @@ async function handleCopy(): Promise<void> {
   }
 }
 
+/** 删除单条预算（带二次确认），无论成功失败都重新加载列表 */
 async function handleDelete(item: BudgetUsageItem): Promise<void> {
   const budgetId = item.id
   if (budgetId === null) return
@@ -302,6 +344,7 @@ async function handleDelete(item: BudgetUsageItem): Promise<void> {
   }
 }
 
+/** 一键创建示例预算：逐条创建 SEED_BUDGETS，支出分类按名称匹配，已存在的跳过 */
 async function createExampleBudgets(): Promise<void> {
   try {
     await ElMessageBox.confirm(
@@ -317,6 +360,7 @@ async function createExampleBudgets(): Promise<void> {
   seeding.value = true
   let success = 0
   for (const seed of SEED_BUDGETS) {
+    // 总预算固定用 categoryId=0，其余按名称匹配支出类顶级分类
     const categoryId =
       seed.name === '总预算'
         ? 0
@@ -336,6 +380,7 @@ async function createExampleBudgets(): Promise<void> {
   await loadAll()
 }
 
+/** 近 12 个月预算执行图表的 ECharts 配置：柱状图为预算，折线+面积图为实际支出 */
 const historyOption = computed<EChartsOption>(() => {
   const list = history.value
   return {
@@ -370,6 +415,7 @@ const historyOption = computed<EChartsOption>(() => {
   }
 })
 
+// 首次加载：先加载分类字典（下拉选项与示例预算匹配依赖它），再加载预算数据
 onMounted(async () => {
   try {
     await dict.loadCategories()
@@ -379,10 +425,12 @@ onMounted(async () => {
   await loadAll()
 })
 
+// 切换月份时重新加载当月预算使用与历史
 watch(month, () => {
   loadAll()
 })
 
+// 账单在别处发生变化（billVersion 递增）时，预算使用量随之变化，需要刷新
 watch(
   () => appStore.billVersion,
   () => {
@@ -393,6 +441,7 @@ watch(
 
 <template>
   <div class="budgets">
+    <!-- 区块：页头（月份选择 / 复制上月预算 / 新增预算） -->
     <PageHeader title="预算管理" :desc="`${monthLabel}预算执行情况，超支一眼可见`">
       <template #actions>
         <el-date-picker
@@ -414,6 +463,7 @@ watch(
       </template>
     </PageHeader>
 
+    <!-- 区块：统计卡与使用率卡片 -->
     <div class="stat-grid">
       <StatCard
         v-for="card in statCards"
@@ -453,6 +503,7 @@ watch(
       </div>
     </div>
 
+    <!-- 区块：超支警示条 -->
     <el-alert
       v-if="overBudget"
       class="over-alert"
@@ -462,6 +513,7 @@ watch(
       :title="`${monthLabel}已超出总预算 ¥${formatMoney(Math.abs(summary.remaining))}，请控制后续支出`"
     />
 
+    <!-- 区块：本月总预算卡片（未单独设置总预算时展示分类预算合计的虚拟值） -->
     <el-card v-if="!loading && usage.length > 0" class="total-card" shadow="never">
       <div class="total-card__head">
         <div class="total-card__title">
@@ -529,6 +581,7 @@ watch(
       </div>
     </el-card>
 
+    <!-- 区块：分类预算标题栏 -->
     <div v-if="!loading && usage.length > 0" class="section-head">
       <div>
         <div class="section-head__title">分类预算</div>
@@ -540,6 +593,7 @@ watch(
       </el-button>
     </div>
 
+    <!-- 区块：分类预算卡片列表 -->
     <div v-loading="loading" class="budget-grid">
       <el-card
         v-for="item in categoryBudgets"
@@ -589,6 +643,7 @@ watch(
       </el-card>
     </div>
 
+    <!-- 区块：空态（本月无预算，可一键创建示例预算） -->
     <el-card
       v-if="!loading && usage.length === 0"
       class="empty-card"
@@ -608,6 +663,7 @@ watch(
       </el-empty>
     </el-card>
 
+    <!-- 区块：近 12 个月预算执行历史（图表或空态） -->
     <ChartPanel
       v-if="hasHistory || historyLoading"
       class="history-panel"
@@ -626,6 +682,7 @@ watch(
       <el-empty description="暂无预算历史记录" :image-size="70" />
     </el-card>
 
+    <!-- 区块：新增/编辑预算弹窗 -->
     <el-dialog
       v-model="dialogVisible"
       :title="editingId !== null ? '修改预算' : '新增预算'"

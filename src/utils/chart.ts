@@ -1,13 +1,24 @@
+/**
+ * ECharts 公共配置：提示框格式化函数、坐标轴金额格式化、折线渐变填充、环形饼图系列等
+ */
 import type { PieSeriesOption } from 'echarts/charts'
 import { formatCompactMoney, formatMoney, formatPercent } from './format'
 
+/** ECharts 提示框回调参数的常用字段（仅列出本项目用到的部分） */
 export interface ChartTooltipParam {
+  /** 系列名称 */
   seriesName?: string
+  /** 数据项名称（如分类名） */
   name?: string
+  /** 数值（多轴等场景下可能为数组） */
   value?: number | string | (number | string)[]
+  /** 饼图占比（0-100） */
   percent?: number
+  /** 提示框中的系列色块标记 HTML 片段 */
   marker?: string
+  /** 坐标轴刻度文本 */
   axisValueLabel?: string
+  /** 数据项索引 */
   dataIndex?: number
 }
 

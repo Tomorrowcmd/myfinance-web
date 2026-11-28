@@ -1,4 +1,18 @@
 <script setup lang="ts">
+/**
+ * 定期账单页
+ *
+ * 职责：管理定期账单规则——规则列表展示、新增/编辑/删除规则、暂停/恢复规则、
+ * 手动「立即生成」账单，以及在抽屉中查看规则已生成的账单记录。
+ * 数据来源：/api 定期账单相关接口（listRecurringBills / createRecurringBill /
+ * updateRecurringBill / deleteRecurringBill / toggleRecurringBill /
+ * runRecurringBill / listRecurringBillRecords）。
+ * 业务口径：周期类型 cycleType 1=每天 2=每周 3=每月 4=每年；
+ * 启用中的规则由后端定时任务到期自动生成账单，也可手动「立即生成」；
+ * 暂停的规则不再自动生成，可随时恢复。
+ * 关键交互：手动生成成功后调用 appStore.bumpBills() 递增 billVersion，
+ * 通知依赖账单数据的其他页面刷新。
+ */
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -20,6 +34,7 @@ import { formatDateTime, formatMoney, today } from '@/utils/format'
 import PageHeader from '@/components/PageHeader.vue'
 import CategoryIcon from '@/components/CategoryIcon.vue'
 
+/** 新增/编辑定期规则弹窗的表单状态 */
 interface RecurringFormState {
   name: string
   type: BillType
@@ -33,6 +48,7 @@ interface RecurringFormState {
   status: boolean
 }
 
+/** 规则列表状态筛选：全部 / 启用中 / 已暂停 */
 type StatusFilter = 'all' | 'enabled' | 'paused'
 
 const dict = useDictStore()
@@ -40,18 +56,23 @@ const appStore = useAppStore()
 
 const loading = ref(true)
 const loadError = ref(false)
+/** 全部定期规则（含已暂停的） */
 const recurringRules = ref<RecurringBill[]>([])
 const statusFilter = ref<StatusFilter>('all')
 const keyword = ref('')
+/** 正在切换暂停/恢复的规则 id，用于给对应开关显示 loading */
 const togglingId = ref<number | null>(null)
+/** 正在手动生成的规则 id，用于给对应按钮显示 loading */
 const runningId = ref<number | null>(null)
 
 const formRef = ref<FormInstance>()
 const dialogVisible = ref(false)
 const submitting = ref(false)
+/** 正在编辑的规则 id，null 表示新增 */
 const editingId = ref<number | null>(null)
 
 const drawerVisible = ref(false)
+/** 当前正在查看生成记录的规则 */
 const activeRule = ref<RecurringBill | null>(null)
 const records = ref<Bill[]>([])
 const recordLoading = ref(false)
@@ -60,6 +81,7 @@ const recordPage = ref(1)
 const recordSize = 10
 const recordTotal = ref(0)
 
+/** 弹窗表单数据，新增时重置为默认值，编辑时回填规则数据 */
 const form = reactive<RecurringFormState>({
   name: '',
   type: BILL_TYPE.EXPENSE,
@@ -73,6 +95,7 @@ const form = reactive<RecurringFormState>({
   status: true,
 })
 
+/** 表单校验规则：金额必须大于 0，结束日期不能早于开始日期 */
 const formRules: FormRules<RecurringFormState> = {
   name: [
     { required: true, message: '请输入规则名称', trigger: 'blur' },
@@ -110,8 +133,10 @@ const dialogTitle = computed(() => (isEdit.value ? '编辑定期规则' : '新�
 const drawerTitle = computed(() =>
   activeRule.value ? `生成记录 · ${activeRule.value.name}` : '生成记录',
 )
+/** 弹窗分类下拉的分组分类树，随表单账单类型（支出/收入）切换 */
 const categoryGroups = computed<Category[]>(() => dict.categoryTree(form.type))
 
+/** 经状态筛选与名称关键词搜索后的规则列表 */
 const filteredRules = computed(() => {
   const text = keyword.value.trim()
   return recurringRules.value.filter((rule) => {
@@ -121,6 +146,7 @@ const filteredRules = computed(() => {
   })
 })
 
+/** 顶部统计：规则总数 / 启用中 / 已暂停 / 启用规则的最近一次下次生成日期 */
 const stats = computed(() => {
   const total = recurringRules.value.length
   const enabled = recurringRules.value.filter((rule) => rule.status).length
@@ -131,18 +157,22 @@ const stats = computed(() => {
   return { total, enabled, paused: total - enabled, nextDate: nextDate ?? '' }
 })
 
+/** 周期类型转可读文案，如「每月」 */
 function cycleLabel(cycle: CycleType): string {
   return cycleTypeOptions.find((item) => item.value === cycle)?.label ?? '每月'
 }
 
+/** 按分类 id 取分类图标 */
 function categoryIcon(id: number): string | null {
   return dict.categoryMap.get(id)?.icon ?? null
 }
 
+/** 按分类 id 取分类颜色 */
 function categoryColor(id: number): string | null {
   return dict.categoryMap.get(id)?.color ?? null
 }
 
+/** 取该账单类型下的默认可选分类 id：优先第一个子分类，无子级则取顶级分类 */
 function firstCategoryId(type: BillType): number | undefined {
   const tree = dict.categoryTree(type)
   const first = tree[0]
@@ -150,11 +180,13 @@ function firstCategoryId(type: BillType): number | undefined {
   return first.children && first.children.length > 0 ? first.children[0]?.id : first.id
 }
 
+/** 结束日期选择器约束：不能早于开始日期 */
 function disabledEndDate(date: Date): boolean {
   if (!form.startDate) return false
   return dayjs(date).isBefore(dayjs(form.startDate), 'day')
 }
 
+/** 加载定期规则列表 */
 async function load(): Promise<void> {
   loading.value = true
   loadError.value = false
@@ -168,11 +200,13 @@ async function load(): Promise<void> {
   }
 }
 
+/** 清空状态筛选与搜索关键词 */
 function resetFilter(): void {
   statusFilter.value = 'all'
   keyword.value = ''
 }
 
+/** 重置表单为默认值：账户优先取用户偏好设置，其次取第一个可用账户 */
 function resetForm(): void {
   form.name = ''
   form.type = BILL_TYPE.EXPENSE
@@ -186,6 +220,7 @@ function resetForm(): void {
   form.status = true
 }
 
+/** 用规则已有数据回填表单 */
 function fillForm(rule: RecurringBill): void {
   form.name = rule.name
   form.type = rule.type
@@ -199,6 +234,7 @@ function fillForm(rule: RecurringBill): void {
   form.status = rule.status
 }
 
+/** 打开新增弹窗：确保字典数据已加载，重置表单并清除校验状态 */
 async function openCreate(): Promise<void> {
   await dict.loadAll().catch(() => undefined)
   editingId.value = null
@@ -208,6 +244,7 @@ async function openCreate(): Promise<void> {
   formRef.value?.clearValidate()
 }
 
+/** 打开编辑弹窗：确保字典数据已加载，回填规则数据并清除校验状态 */
 async function openEdit(rule: RecurringBill): Promise<void> {
   await dict.loadAll().catch(() => undefined)
   editingId.value = rule.id
@@ -217,6 +254,7 @@ async function openEdit(rule: RecurringBill): Promise<void> {
   formRef.value?.clearValidate()
 }
 
+/** 提交规则表单：校验通过后按 editingId 决定创建或更新 */
 async function submit(): Promise<void> {
   if (submitting.value) return
   const valid = await formRef.value?.validate().catch(() => false)
@@ -251,6 +289,7 @@ async function submit(): Promise<void> {
   }
 }
 
+/** 暂停/恢复规则：先本地更新状态，失败时重新加载列表还原 */
 async function handleToggle(
   rule: RecurringBill,
   value: string | number | boolean,
@@ -268,7 +307,9 @@ async function handleToggle(
   }
 }
 
+/** 手动生成一笔账单；成功后通知全局刷新账单数据，记录抽屉打开时同步刷新 */
 async function handleRun(rule: RecurringBill): Promise<void> {
+  // 记住抽屉当前查看的规则，列表重载后用最新数据替换 activeRule
   const activeId = drawerVisible.value ? activeRule.value?.id : undefined
   runningId.value = rule.id
   try {
@@ -290,6 +331,7 @@ async function handleRun(rule: RecurringBill): Promise<void> {
   }
 }
 
+/** 删除规则（带二次确认）；历史账单保留，仅停止自动生成 */
 async function handleDelete(rule: RecurringBill): Promise<void> {
   try {
     await ElMessageBox.confirm(
@@ -315,6 +357,7 @@ async function handleDelete(rule: RecurringBill): Promise<void> {
   }
 }
 
+/** 分页加载当前规则已生成的账单记录 */
 async function loadRecords(): Promise<void> {
   const rule = activeRule.value
   if (!rule) return
@@ -336,6 +379,7 @@ async function loadRecords(): Promise<void> {
   }
 }
 
+/** 打开生成记录抽屉并加载第一页记录 */
 async function openRecords(rule: RecurringBill): Promise<void> {
   activeRule.value = rule
   drawerVisible.value = true
@@ -345,21 +389,25 @@ async function openRecords(rule: RecurringBill): Promise<void> {
   await loadRecords()
 }
 
+/** 记录分页切换 */
 function handleRecordPageChange(page: number): void {
   recordPage.value = page
   void loadRecords()
 }
 
+/** 抽屉关闭后清理规则与记录状态 */
 function handleDrawerClosed(): void {
   activeRule.value = null
   records.value = []
   recordTotal.value = 0
 }
 
+/** 弹窗关闭后重置编辑 id */
 function handleDialogClosed(): void {
   editingId.value = null
 }
 
+// 切换账单类型时，若当前选中分类不属于新类型，重置为该类型的默认可选分类
 watch(
   () => form.type,
   () => {
@@ -370,6 +418,7 @@ watch(
   },
 )
 
+// 首次加载：并行加载字典（分类/账户）与规则列表
 onMounted(async () => {
   await Promise.all([dict.loadAll().catch(() => undefined), load()])
 })
@@ -377,6 +426,7 @@ onMounted(async () => {
 
 <template>
   <div class="recurring">
+    <!-- 区块：页头（刷新 / 新增规则） -->
     <PageHeader title="定期账单" desc="自动记录重复性收支，把固定开销交给规则">
       <template #actions>
         <el-button :loading="loading" @click="load">
@@ -390,6 +440,7 @@ onMounted(async () => {
       </template>
     </PageHeader>
 
+    <!-- 区块：定期账单生成机制说明 -->
     <el-alert
       class="recurring-alert"
       type="info"
@@ -398,6 +449,7 @@ onMounted(async () => {
       title="规则到期后由后端定时任务自动生成账单；你也可以手动点“立即生成”验证规则"
     />
 
+    <!-- 区块：规则统计条 -->
     <div class="stat-strip">
       <div class="stat-strip__item">
         <span class="stat-strip__label">规则总数</span>
@@ -419,6 +471,7 @@ onMounted(async () => {
       </div>
     </div>
 
+    <!-- 区块：筛选工具栏（状态筛选 / 名称搜索） -->
     <div class="toolbar">
       <el-radio-group v-model="statusFilter">
         <el-radio-button value="all">全部</el-radio-button>
@@ -435,6 +488,7 @@ onMounted(async () => {
       <span class="toolbar__count">共 {{ filteredRules.length }} 条规则</span>
     </div>
 
+    <!-- 区块：规则卡片列表（含加载失败与无数据空态） -->
     <div v-loading="loading" class="rules-wrap">
       <div v-if="filteredRules.length" class="rules-grid">
         <article
@@ -543,6 +597,7 @@ onMounted(async () => {
       </el-empty>
     </div>
 
+    <!-- 区块：新增/编辑规则弹窗 -->
     <el-dialog
       v-model="dialogVisible"
       :title="dialogTitle"
@@ -694,6 +749,7 @@ onMounted(async () => {
       </template>
     </el-dialog>
 
+    <!-- 区块：生成记录抽屉（规则概况 + 账单记录分页表格） -->
     <el-drawer
       v-model="drawerVisible"
       :title="drawerTitle"

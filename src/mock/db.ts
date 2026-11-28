@@ -1,3 +1,10 @@
+/**
+ * Mock 内存数据库。
+ * 负责定义 MockDB 数据结构、生成各类演示种子数据（用户/账户/分类/账单/预算/定期账单/转账/系统设置），
+ * 持久化到 localStorage（键：myfinance_mock_db_v1），
+ * 并提供读写工具（loadDb/saveDb/resetDb/nextId）与账户余额计算。
+ * mock 层的所有接口数据操作都基于本模块。
+ */
 import dayjs from 'dayjs'
 import type {
   Account,
@@ -11,8 +18,10 @@ import type {
   User,
 } from '@/types'
 
+// mock 数据在 localStorage 中的持久化键名
 const DB_KEY = 'myfinance_mock_db_v1'
 
+// mock 数据库结构：全部业务数据 + 登录 token + 各实体自增 id 计数器
 export interface MockDB {
   version: number
   token: string
@@ -59,6 +68,7 @@ function timestamp(date: dayjs.ConfigType = undefined): string {
   return dayjs(date).format('YYYY-MM-DD HH:mm:ss')
 }
 
+// 支出分类种子数据（一级分类，部分附带二级子分类）
 const EXPENSE_SEED: { name: string; icon: string; color: string; children?: string[] }[] = [
   { name: '餐饮', icon: 'Dish', color: '#F59E0B', children: ['早餐', '午餐', '晚餐'] },
   { name: '交通', icon: 'Van', color: '#3B82F6', children: ['公交地铁', '打车'] },
@@ -73,6 +83,7 @@ const EXPENSE_SEED: { name: string; icon: string; color: string; children?: stri
   { name: '其他', icon: 'MoreFilled', color: '#64748B' },
 ]
 
+// 收入分类种子数据
 const INCOME_SEED: { name: string; icon: string; color: string }[] = [
   { name: '工资', icon: 'Wallet', color: '#10B981' },
   { name: '奖金', icon: 'Trophy', color: '#F59E0B' },
@@ -82,6 +93,7 @@ const INCOME_SEED: { name: string; icon: string; color: string }[] = [
   { name: '其他', icon: 'MoreFilled', color: '#64748B' },
 ]
 
+// 演示账户种子数据：覆盖现金、银行卡、电子钱包、信用卡等类型
 const ACCOUNT_SEED: {
   name: string
   type: 1 | 2 | 3 | 4
@@ -97,6 +109,7 @@ const ACCOUNT_SEED: {
   { name: '招商信用卡', type: 2, initialBalance: 2000, icon: 'CreditCard', color: '#EF4444', remark: '每月还款' },
 ]
 
+// 按支出分类准备的账单备注词库，用于生成贴近真实的演示账单
 const REMARK_SEED: Record<string, string[]> = {
   餐饮: ['公司楼下简餐', '和同事聚餐', '外卖', '早餐豆浆油条', '周末火锅'],
   交通: ['地铁通勤', '打车回家', '高铁票', '共享单车'],
@@ -111,6 +124,7 @@ const REMARK_SEED: Record<string, string[]> = {
   其他: ['临时支出', '忘记记的了'],
 }
 
+// 生成分类种子：一级支出/收入分类 + 二级支出子分类
 function buildCategories(): Category[] {
   const categories: Category[] = []
   const now = timestamp()
@@ -178,6 +192,7 @@ function buildCategories(): Category[] {
   return categories
 }
 
+// 根据 ACCOUNT_SEED 生成账户种子数据
 function buildAccounts(): Account[] {
   const now = timestamp()
   return ACCOUNT_SEED.map((seed, index) => ({
@@ -197,6 +212,7 @@ function buildAccounts(): Account[] {
   }))
 }
 
+// 生成近 8 个月的演示账单：每月固定收支（工资、房租、会员费等）+ 随机日常消费
 function buildBills(categories: Category[]): Bill[] {
   const random = createRandom(20261122)
   const bills: Bill[] = []
@@ -351,6 +367,7 @@ function buildBills(categories: Category[]): Bill[] {
   return bills.sort((a, b) => (a.billDate < b.billDate ? 1 : a.billDate > b.billDate ? -1 : b.id - a.id))
 }
 
+// 生成近 8 个月的预算种子：总预算 + 餐饮/购物/交通/住房/娱乐分类预算
 function buildBudgets(categories: Category[]): Budget[] {
   const now = dayjs()
   const budgets: Budget[] = []
@@ -385,6 +402,7 @@ function buildBudgets(categories: Category[]): Budget[] {
   return budgets
 }
 
+// 生成定期账单规则种子：月工资、房租、视频会员、年缴宽带等
 function buildRecurring(categories: Category[], accounts: Account[]): RecurringBill[] {
   const now = dayjs()
   const categoryId = (name: string, type: 1 | 2) =>
@@ -463,6 +481,7 @@ function buildRecurring(categories: Category[], accounts: Account[]): RecurringB
   ]
 }
 
+// 生成转账记录种子：每月工资卡资金分配（转入支付宝/微信/取现）与信用卡还款
 function buildTransfers(accounts: Account[]): Transfer[] {
   const now = dayjs()
   const today = now.format('YYYY-MM-DD')
@@ -511,6 +530,7 @@ function buildTransfers(accounts: Account[]): Transfer[] {
   return transfers
 }
 
+// 生成默认系统设置（主题/币种/日期格式/默认账户分类/预算提醒）
 function buildConfigs(): SystemConfig[] {
   const now = timestamp()
   const items: { configKey: string; configValue: string }[] = [
@@ -531,6 +551,10 @@ function buildConfigs(): SystemConfig[] {
   }))
 }
 
+/**
+ * 组装完整的 mock 数据库。
+ * 基于以上种子数据生成，包含演示账号（admin/admin123）与各实体的自增 id 计数器。
+ */
 export function buildSeed(): MockDB {
   const categories = buildCategories()
   const accounts = buildAccounts()
@@ -570,8 +594,10 @@ export function buildSeed(): MockDB {
   }
 }
 
+// 数据库内存缓存，避免重复解析 localStorage
 let cache: MockDB | null = null
 
+// 加载数据库：优先内存缓存，其次 localStorage，均不可用时重新生成种子数据
 export function loadDb(): MockDB {
   if (cache) return cache
   try {
@@ -591,17 +617,20 @@ export function loadDb(): MockDB {
   return cache
 }
 
+// 把当前内存数据持久化到 localStorage
 export function saveDb(): void {
   if (!cache) return
   localStorage.setItem(DB_KEY, JSON.stringify(cache))
 }
 
+// 重置演示数据：重新生成种子数据并持久化
 export function resetDb(): MockDB {
   cache = buildSeed()
   saveDb()
   return cache
 }
 
+// 获取指定实体的自增主键
 export function nextId(key: keyof MockDB['nextId']): number {
   const db = loadDb()
   const id = db.nextId[key]
@@ -627,11 +656,13 @@ export function computeBalances(db: MockDB): Map<number, number> {
   return balances
 }
 
+// 为账户填充实时计算的余额
 export function withBalance(account: Account, db: MockDB): Account {
   const balances = computeBalances(db)
   return { ...account, currentBalance: round2(balances.get(account.id) ?? account.initialBalance) }
 }
 
+// 金额保留两位小数，避免浮点误差
 export function round2(value: number): number {
   return Math.round(value * 100) / 100
 }

@@ -1,4 +1,14 @@
 <script setup lang="ts">
+/**
+ * 分类管理页
+ *
+ * 职责：维护收入 / 支出分类（两级树），支持增删改、启用 / 禁用、同级上移 / 下移排序。
+ * 数据来源：分类数据统一读取自 dict store（/api/category），写操作调用后端接口后重新拉取。
+ * 关键交互：
+ * - 后端返回平铺列表（parent_id=0 为一级分类），前端自行组装成两级树交给 el-table 树形展示；
+ * - 排序通过上移 / 下移按钮在同级内交换 sort 值实现，若同级 sort 重复则整级重排为 1..n；
+ * - 分类类型一经创建不可修改（子分类必须跟随父分类），弹窗内支持图标与配色选择。
+ */
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules, TableInstance } from 'element-plus'
@@ -16,6 +26,7 @@ import { hexToRgba } from '@/utils/color'
 import PageHeader from '@/components/PageHeader.vue'
 import CategoryIcon from '@/components/CategoryIcon.vue'
 
+/** 弹窗表单状态（新增时 id 为 null） */
 interface CategoryFormState {
   id: Id | null
   name: string
@@ -29,16 +40,22 @@ interface CategoryFormState {
 
 const dict = useDictStore()
 
+/** 表格实例，用于控制行的展开 / 收起 */
 const tableRef = ref<TableInstance>()
+/** 弹窗表单实例，用于校验与清除校验状态 */
 const formRef = ref<FormInstance>()
 
+/** 当前查看的分类类型：2 支出 / 1 收入 */
 const activeType = ref<CategoryType>(2)
 const loading = ref(true)
+/** 树节点是否全部展开 */
 const expandAll = ref(true)
+/** 是否正在执行移动排序（期间禁用上移 / 下移按钮，防止重复点击） */
 const moving = ref(false)
 const dialogVisible = ref(false)
 const submitting = ref(false)
 
+/** 弹窗表单数据，打开弹窗时由 resetForm / openEdit 重置或回填 */
 const form = reactive<CategoryFormState>({
   id: null,
   name: '',
@@ -50,6 +67,7 @@ const form = reactive<CategoryFormState>({
   status: true,
 })
 
+/** 表单校验规则 */
 const rules: FormRules = {
   name: [
     { required: true, message: '请输入分类名称', trigger: 'blur' },
@@ -57,6 +75,7 @@ const rules: FormRules = {
   ],
 }
 
+/** 当前类型（收入或支出）下的分类平铺列表 */
 const currentList = computed(() => dict.categories.filter((item) => item.type === activeType.value))
 
 /** 按 parentId 组装两级树，同级按 sort、id 升序 */
@@ -78,6 +97,7 @@ const tree = computed<Category[]>(() => {
     })
 })
 
+/** 当前类型的统计卡片：总数 / 一级 / 二级 / 已禁用数量 */
 const stats = computed(() => {
   const list = currentList.value
   return [
@@ -88,18 +108,23 @@ const stats = computed(() => {
   ]
 })
 
+/** 是否正在编辑已有分类 */
 const isEditing = computed(() => form.id !== null)
+/** 类型是否可选：仅新增一级分类时可以（编辑或有父分类时强制跟随） */
 const canPickType = computed(() => !isEditing.value && form.parentId === 0)
+/** 表单中展示的父分类文案 */
 const parentLabel = computed(() => {
   if (!form.parentId) return '无（一级分类）'
   const parent = dict.categoryMap.get(form.parentId)
   return parent ? `${parent.name}（${parent.type === 1 ? '收入' : '支出'}）` : '未知分类'
 })
+/** 弹窗标题：按新增 / 编辑及是否有父分类区分 */
 const dialogTitle = computed(() => {
   if (isEditing.value) return '编辑分类'
   return form.parentId ? '新增子分类' : '新增一级分类'
 })
 
+/** 取某行的全部同级兄弟（parentId 相同），按展示顺序（sort、id 升序）排列 */
 function siblingsOf(row: Category): Category[] {
   const list = currentList.value
   const parentId = row.parentId || 0
@@ -109,20 +134,24 @@ function siblingsOf(row: Category): Category[] {
     .sort((a, b) => a.sort - b.sort || a.id - b.id)
 }
 
+/** 行是否为同级中的第一个（决定「上移」是否禁用） */
 function isFirst(row: Category): boolean {
   const siblings = siblingsOf(row)
   return siblings.length === 0 || siblings[0]?.id === row.id
 }
 
+/** 行是否为同级中的最后一个（决定「下移」是否禁用） */
 function isLast(row: Category): boolean {
   const siblings = siblingsOf(row)
   return siblings.length === 0 || siblings[siblings.length - 1]?.id === row.id
 }
 
+/** 为已禁用的分类行添加置灰样式类 */
 function rowClassName({ row }: { row: Category }): string {
   return row.status ? '' : 'is-category-disabled'
 }
 
+/** 计算新分类的排序值：同级兄弟中的最大 sort + 1 */
 function nextSort(type: CategoryType, parentId: Id): number {
   const sorts = dict.categories
     .filter((item) => item.type === type && (item.parentId || 0) === parentId)
@@ -130,6 +159,7 @@ function nextSort(type: CategoryType, parentId: Id): number {
   return sorts.length ? Math.max(...sorts) + 1 : 1
 }
 
+/** 由行数据构造 CategoryForm 提交载荷（状态开关场景使用），可覆盖 status */
 function toPayload(row: Category, status: boolean = row.status): CategoryForm {
   return {
     name: row.name,
@@ -142,6 +172,7 @@ function toPayload(row: Category, status: boolean = row.status): CategoryForm {
   }
 }
 
+/** 静默刷新分类数据（不触发 loading，用于增删改后同步） */
 async function reload(): Promise<void> {
   try {
     await dict.loadCategories(true)
@@ -150,6 +181,7 @@ async function reload(): Promise<void> {
   }
 }
 
+/** 带 loading 状态的初次加载 */
 async function load(): Promise<void> {
   loading.value = true
   try {
@@ -161,17 +193,20 @@ async function load(): Promise<void> {
   }
 }
 
+/** 将 expandAll 状态同步到表格行展开 */
 function applyExpandState(): void {
   const expanded = expandAll.value
   tree.value.forEach((row) => tableRef.value?.toggleRowExpansion(row, expanded))
 }
 
+/** 切换全部展开 / 收起 */
 async function toggleExpandAll(): Promise<void> {
   expandAll.value = !expandAll.value
   await nextTick()
   applyExpandState()
 }
 
+/** 初始化新增表单：继承父分类图标 / 配色，排序默认追加到同级末尾 */
 function resetForm(type: CategoryType, parentId: Id): void {
   const parent = parentId ? dict.categoryMap.get(parentId) : undefined
   form.id = null
@@ -185,16 +220,19 @@ function resetForm(type: CategoryType, parentId: Id): void {
   formRef.value?.clearValidate()
 }
 
+/** 打开新增一级分类弹窗 */
 function openCreateRoot(): void {
   resetForm(activeType.value, 0)
   dialogVisible.value = true
 }
 
+/** 打开在指定行下新增子分类的弹窗 */
 function openCreateChild(row: Category): void {
   resetForm(row.type, row.id)
   dialogVisible.value = true
 }
 
+/** 打开编辑弹窗并回填行数据 */
 function openEdit(row: Category): void {
   form.id = row.id
   form.name = row.name
@@ -208,6 +246,7 @@ function openEdit(row: Category): void {
   dialogVisible.value = true
 }
 
+/** 提交表单：按是否有 id 走更新或创建，成功后关闭弹窗并刷新 */
 async function submit(): Promise<void> {
   const valid = await formRef.value?.validate().catch(() => false)
   if (!valid) return
@@ -240,6 +279,7 @@ async function submit(): Promise<void> {
   }
 }
 
+/** 行内启用 / 禁用开关：立即提交，无论成败都刷新以保持与后端状态一致 */
 async function handleStatusToggle(row: Category): Promise<void> {
   const status = row.status
   try {
@@ -251,6 +291,7 @@ async function handleStatusToggle(row: Category): Promise<void> {
   }
 }
 
+/** 上移 / 下移：与相邻同级兄弟交换 sort 值并提交 */
 async function handleMove(row: Category, direction: -1 | 1): Promise<void> {
   const siblings = siblingsOf(row)
   const index = siblings.findIndex((item) => item.id === row.id)
@@ -261,6 +302,7 @@ async function handleMove(row: Category, direction: -1 | 1): Promise<void> {
   ordered[index] = target
   ordered[index + direction] = row
 
+  // 若同级 sort 值存在重复则无法简单交换，改为整级重排为 1..n
   const originals = siblings.map((item) => item.sort)
   const hasDuplicate = new Set(originals).size !== originals.length
   const items = hasDuplicate
@@ -282,6 +324,7 @@ async function handleMove(row: Category, direction: -1 | 1): Promise<void> {
   }
 }
 
+/** 删除分类：确认后删除；被账单等引用时后端返回业务错误，由请求层提示 */
 async function handleDelete(row: Category): Promise<void> {
   try {
     await ElMessageBox.confirm(
@@ -302,13 +345,16 @@ async function handleDelete(row: Category): Promise<void> {
   }
 }
 
+/** 页面挂载时加载分类数据 */
 onMounted(load)
 
+/** 切换收入 / 支出页签后表格数据重建，需重新应用展开状态 */
 watch(activeType, async () => {
   await nextTick()
   applyExpandState()
 })
 
+/** 树数据更新后，若当前为收起状态则保持收起（避免增删 / 移动后自动展开） */
 watch(tree, async () => {
   await nextTick()
   if (!expandAll.value) applyExpandState()
@@ -317,6 +363,7 @@ watch(tree, async () => {
 
 <template>
   <div class="categories">
+    <!-- 区块：页头（标题描述 + 刷新 / 新增入口） -->
     <PageHeader
       title="分类管理"
       desc="维护收入与支出分类，支持二级分类、自定义图标、配色与排序"
@@ -333,6 +380,7 @@ watch(tree, async () => {
       </template>
     </PageHeader>
 
+    <!-- 区块：统计卡片（总数 / 一级 / 二级 / 已禁用） -->
     <div class="summary-grid">
       <div v-for="item in stats" :key="item.label" class="summary-card">
         <span class="summary-card__label">{{ item.label }}</span>
@@ -340,6 +388,7 @@ watch(tree, async () => {
       </div>
     </div>
 
+    <!-- 区块：分类列表（类型切换 + 展开收起 + 树形表格） -->
     <el-card class="category-card" shadow="never">
       <div class="category-toolbar">
         <el-radio-group v-model="activeType">
@@ -445,6 +494,7 @@ watch(tree, async () => {
       </el-table>
     </el-card>
 
+    <!-- 区块：分类新增 / 编辑弹窗（名称 / 类型 / 父分类 / 图标 / 颜色 / 排序 / 状态） -->
     <el-dialog
       v-model="dialogVisible"
       :title="dialogTitle"

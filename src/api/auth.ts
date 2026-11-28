@@ -1,3 +1,7 @@
+/**
+ * 认证与个人资料相关接口
+ * 对应后端前缀：/api/auth（登录 / 注册 / 退出 / 个人资料 / 修改密码）
+ */
 import { get, post, put } from './request'
 import type {
   LoginParams,

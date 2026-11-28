@@ -1,3 +1,7 @@
+/**
+ * 颜色工具函数：hex 颜色转 rgba、根据背景亮度计算对比文字色
+ */
+
 /** #RRGGBB -> rgba(r,g,b,alpha) */
 export function hexToRgba(hex: string | null | undefined, alpha = 0.12): string {
   const fallback = `rgba(91, 143, 249, ${alpha})`

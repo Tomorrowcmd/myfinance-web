@@ -1,3 +1,7 @@
+/**
+ * 数据管理相关接口：数据概览、备份 / 恢复、完整快照导入导出
+ * 对应后端前缀：/api/data
+ */
 import { del, get, post } from './request'
 import type { DataOverview, BackupRecord } from '@/types'
 

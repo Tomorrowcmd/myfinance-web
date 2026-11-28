@@ -1,4 +1,18 @@
 <script setup lang="ts">
+/**
+ * 登录页（认证入口）
+ *
+ * 职责：提供用户名/密码登录表单，登录成功后跳转来源页或首页总览；
+ * Mock 模式下额外展示演示账号并支持一键填入。
+ *
+ * 数据来源：userStore.login → POST /api/auth/login，
+ * 后端统一返回 {code, message, data} 响应结构。
+ *
+ * 关键交互：
+ * - 表单校验：用户名必填、密码必填且至少 6 位；输入框内回车可直接提交
+ * - 登录成功后优先回跳 route.query.redirect（仅允许站内 "/" 开头路径），否则进入 /dashboard
+ * - 右上角按钮切换深浅主题
+ */
 import { computed, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -11,14 +25,18 @@ const router = useRouter()
 const appStore = useAppStore()
 const userStore = useUserStore()
 
+/** el-form 实例引用，用于触发校验 */
 const formRef = ref<FormInstance>()
+/** 本页提交中标记，与 userStore.loading 合并驱动按钮 loading */
 const submitting = ref(false)
 
+/** 登录表单数据 */
 const form = reactive({
   username: '',
   password: '',
 })
 
+/** 校验规则：用户名必填；密码必填且至少 6 位 */
 const rules: FormRules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [
@@ -27,6 +45,7 @@ const rules: FormRules = {
   ],
 }
 
+/** 左侧品牌区的产品特性列表（纯展示文案） */
 const features = [
   { icon: 'Wallet', title: '多账户管理', desc: '现金、银行卡与支付平台统一记账' },
   { icon: 'Aim', title: '预算与提醒', desc: '按月设定预算，超支时及时预警' },
@@ -34,10 +53,14 @@ const features = [
   { icon: 'Lock', title: '数据本地可控', desc: '随时导出与备份，数据归你所有' },
 ] as const
 
+/** 是否为 Mock 模式（VITE_USE_MOCK），决定是否展示演示账号提示 */
 const isMock = import.meta.env.VITE_USE_MOCK === 'true'
+/** 页脚版权年份 */
 const year = new Date().getFullYear()
+/** 登录按钮 loading：本地提交中或 user store 请求进行中 */
 const loading = computed(() => submitting.value || userStore.loading)
 
+/** 一键填入演示账号，并清除已有的校验错误提示 */
 function fillDemoAccount(): void {
   form.username = 'admin'
   form.password = 'admin123'
@@ -45,10 +68,12 @@ function fillDemoAccount(): void {
   ElMessage.success('已填入演示账号')
 }
 
+/** 提交登录：校验通过后调用 userStore.login，成功后跳转目标页 */
 async function handleSubmit(): Promise<void> {
   if (loading.value) return
   const formEl = formRef.value
   if (!formEl) return
+  // validate 校验失败时会 reject，这里归一化为 false
   const valid = await formEl.validate().catch(() => false)
   if (!valid) return
 
@@ -56,6 +81,7 @@ async function handleSubmit(): Promise<void> {
   try {
     await userStore.login({ username: form.username.trim(), password: form.password })
     ElMessage.success(`欢迎回来，${userStore.displayName}`)
+    // 回跳目标：仅允许站内 "/" 开头的相对路径，防止开放重定向；否则默认回首页
     const redirect = route.query.redirect
     const target = typeof redirect === 'string' && redirect.startsWith('/') ? redirect : '/dashboard'
     await router.replace(target)
@@ -69,6 +95,7 @@ async function handleSubmit(): Promise<void> {
 
 <template>
   <div class="login" :class="{ 'is-dark': appStore.isDark }">
+    <!-- 区块：左侧品牌展示区（Logo、标语、产品特性；移动端隐藏） -->
     <section class="login__brand">
       <span class="brand-glow brand-glow--one" />
       <span class="brand-glow brand-glow--two" />
@@ -101,7 +128,9 @@ async function handleSubmit(): Promise<void> {
       <footer class="brand-footer">© {{ year }} MyFinance · 个人财务管理工具</footer>
     </section>
 
+    <!-- 区块：右侧登录面板 -->
     <section class="login__panel">
+      <!-- 深浅主题切换按钮 -->
       <el-tooltip :content="appStore.isDark ? '切换到浅色' : '切换到深色'" placement="left">
         <el-button
           circle
@@ -115,6 +144,7 @@ async function handleSubmit(): Promise<void> {
         </el-button>
       </el-tooltip>
 
+      <!-- 移动端顶部品牌标识（仅小屏显示） -->
       <div class="mobile-brand">
         <span class="mobile-brand__mark"><el-icon :size="17"><TrendCharts /></el-icon></span>
         <span class="mobile-brand__name">MyFinance</span>
@@ -127,6 +157,7 @@ async function handleSubmit(): Promise<void> {
         <h2 class="login-card__title">欢迎回来</h2>
         <p class="login-card__subtitle">登录后继续管理你的财务</p>
 
+        <!-- 区块：演示账号提示（仅 Mock 模式显示，支持一键填入） -->
         <div v-if="isMock" class="demo-tip">
           <div class="demo-tip__text">
             <el-icon><InfoFilled /></el-icon>
@@ -135,6 +166,7 @@ async function handleSubmit(): Promise<void> {
           <el-button link type="primary" @click="fillDemoAccount">一键填入</el-button>
         </div>
 
+        <!-- 区块：登录表单（用户名 + 密码，回车提交） -->
         <el-form
           ref="formRef"
           :model="form"

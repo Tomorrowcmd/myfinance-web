@@ -1,4 +1,23 @@
 <script setup lang="ts">
+/**
+ * 主布局
+ *
+ * 职责：提供登录后的整体页面骨架——
+ * 1. 桌面端侧边栏：品牌标识、导航菜单（由 menuRoutes 生成）、折叠切换；
+ * 2. 移动端抽屉菜单（视口 < 900px 时以抽屉代替侧边栏）；
+ * 3. 顶栏：菜单收起/展开按钮、当前页面标题与日期、「记一笔」入口、
+ *    深浅色主题切换、用户菜单（个人设置 / 退出登录）；
+ * 4. 路由出口（带 fade-slide 过渡）；
+ * 5. 全局「记一笔」快捷弹窗（QuickRecord，由 appStore 控制开关）。
+ *
+ * 数据来源：
+ * - menuRoutes：需要展示在菜单中的路由，来自 router 模块；
+ * - appStore：侧边栏折叠状态、主题、快捷记账弹窗、偏好设置；
+ * - userStore：用户资料（头像、昵称）、退出登录；
+ * - dictStore：进入时加载分类/账户字典，退出登录时重置。
+ *
+ * 关键交互：监听 window resize 判定移动端/桌面端；退出登录需二次确认。
+ */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -10,27 +29,42 @@ import QuickRecord from '@/components/QuickRecord.vue'
 
 const route = useRoute()
 const router = useRouter()
+/** 应用全局状态：侧边栏折叠、主题、快捷记账弹窗、偏好设置 */
 const appStore = useAppStore()
+/** 用户状态：资料、退出登录 */
 const userStore = useUserStore()
+/** 字典状态：分类/账户，登录后加载、退出时重置 */
 const dict = useDictStore()
 
+/** 是否移动端视口（< 900px），决定使用侧边栏还是抽屉菜单 */
 const isMobile = ref(false)
+/** 移动端抽屉导航是否打开 */
 const mobileMenuVisible = ref(false)
 
+/** 当前路由路径，用于菜单项高亮 */
 const activePath = computed(() => route.path)
+/** 顶栏展示的页面标题，取自 route.meta.title */
 const currentTitle = computed(() => (route.meta.title as string) || 'MyFinance')
+/** 导航菜单列表（需要展示在菜单中的路由，来自 router 模块） */
 const menuList = menuRoutes
 
+/** 视口尺寸变化处理：切换移动端/桌面端模式；回到桌面端时自动收起抽屉 */
 function handleResize(): void {
   isMobile.value = window.innerWidth < 900
   if (!isMobile.value) mobileMenuVisible.value = false
 }
 
+/** 菜单选中导航，同时关闭移动端抽屉 */
 function go(path: string): void {
   router.push(path)
   mobileMenuVisible.value = false
 }
 
+/**
+ * 用户下拉菜单命令处理：
+ * - settings：跳转个人设置页；
+ * - logout：二次确认后调用退出登录、重置字典并跳转登录页
+ */
 async function handleUserCommand(command: string): Promise<void> {
   if (command === 'settings') {
     router.push('/settings')
@@ -53,6 +87,8 @@ async function handleUserCommand(command: string): Promise<void> {
   }
 }
 
+// 挂载时：初始化视口状态并注册 resize 监听；
+// 并行加载字典与偏好设置，拉取用户资料（失败不阻塞页面）
 onMounted(async () => {
   handleResize()
   window.addEventListener('resize', handleResize)
@@ -60,6 +96,7 @@ onMounted(async () => {
   userStore.fetchProfile().catch(() => undefined)
 })
 
+// 卸载时移除 resize 监听，避免内存泄漏
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
 })
@@ -67,6 +104,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="layout">
+    <!-- 区块：桌面端侧边栏（品牌标识 + 导航菜单 + 底部提示，可折叠） -->
     <aside v-if="!isMobile" class="sidebar" :class="{ 'is-collapsed': appStore.sidebarCollapsed }">
       <div class="sidebar__brand" @click="go('/dashboard')">
         <div class="sidebar__logo">
@@ -96,6 +134,7 @@ onBeforeUnmount(() => {
       </div>
     </aside>
 
+    <!-- 区块：移动端抽屉导航（< 900px 时使用，菜单内容与侧边栏一致） -->
     <el-drawer
       v-model="mobileMenuVisible"
       direction="ltr"
@@ -118,6 +157,7 @@ onBeforeUnmount(() => {
     </el-drawer>
 
     <div class="layout__main">
+      <!-- 区块：顶栏（菜单开关 + 页面标题/日期 ｜ 记一笔 + 主题切换 + 用户菜单） -->
       <header class="header">
         <div class="header__left">
           <el-button
@@ -172,6 +212,7 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
+      <!-- 区块：页面内容区（路由出口，带 fade-slide 切换过渡） -->
       <main class="content">
         <router-view v-slot="{ Component }">
           <transition name="fade-slide" mode="out-in">
@@ -181,6 +222,7 @@ onBeforeUnmount(() => {
       </main>
     </div>
 
+    <!-- 全局「记一笔」快捷弹窗，开关状态由 appStore 控制 -->
     <QuickRecord />
   </div>
 </template>

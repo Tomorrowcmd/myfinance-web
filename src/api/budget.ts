@@ -1,3 +1,7 @@
+/**
+ * 预算与统计报表相关接口
+ * 对应后端前缀：/api/budgets（增删改查 / 复制上月 / 历史）、/api/statistics（总览 / 月度 / 年度报表）
+ */
 import { del, get, post, put } from './request'
 import type {
   Budget,

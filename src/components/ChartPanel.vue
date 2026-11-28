@@ -1,4 +1,14 @@
 <script setup lang="ts">
+/**
+ * ChartPanel 图表面板容器组件
+ *
+ * 在卡片布局中包装 BaseChart，统一提供标题、副标题与右侧操作区，
+ * 用于财务统计等页面的图表模块，保持外观一致。
+ *
+ * @props title 面板标题；subtitle 副标题（可选）；
+ *        option ECharts 配置项（透传给 BaseChart）；height 图表高度；loading 加载态
+ * @slots default 图表下方附加内容；extra 标题栏右侧操作区（如时间范围切换）
+ */
 import type { EChartsOption } from 'echarts'
 import BaseChart from './BaseChart.vue'
 

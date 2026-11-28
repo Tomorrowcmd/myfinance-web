@@ -1,3 +1,7 @@
+/**
+ * 实体类型：与后端数据库表一一对应，字段名与后端返回的 JSON 保持一致
+ * 文件后半部分为新增 / 编辑用的表单类型与查询参数类型
+ */
 import type { Id } from './common'
 
 /** 账单类型：1 收入，2 支出 */
@@ -18,6 +22,7 @@ export interface User {
   username: string
   nickname: string | null
   avatar: string | null
+  /** 账号是否启用 */
   status: boolean
   createTime: string
   updateTime: string
@@ -29,12 +34,16 @@ export interface Account {
   userId: Id
   name: string
   type: AccountType
+  /** 初始余额 */
   initialBalance: number
+  /** 当前余额 */
   currentBalance: number
+  /** 币种，如 CNY */
   currency: string
   icon: string | null
   color: string | null
   remark: string | null
+  /** 是否启用 */
   status: boolean
   createTime: string
   updateTime: string
@@ -46,10 +55,13 @@ export interface Category {
   userId: Id
   name: string
   type: CategoryType
+  /** 父分类ID，0 表示顶级 */
   parentId: Id
   icon: string | null
   color: string | null
+  /** 排序值 */
   sort: number
+  /** 是否启用 */
   status: boolean
   createTime: string
   updateTime: string
@@ -81,7 +93,9 @@ export interface Bill {
   /** 账单发生日期 yyyy-MM-dd */
   billDate: string
   remark: string | null
+  /** 关联的定期账单规则ID，手动记账为 null */
   recurringBillId: Id | null
+  /** 账单归属的定期周期日期（由定期规则生成时） */
   recurringDate: string | null
   createTime: string
   updateTime: string
@@ -102,9 +116,13 @@ export interface RecurringBill {
   categoryId: Id
   accountId: Id
   cycleType: CycleType
+  /** 规则生效开始日期 */
   startDate: string
+  /** 规则结束日期，null 表示不限 */
   endDate: string | null
+  /** 下次生成账单的日期 */
   nextDate: string | null
+  /** 规则是否启用 */
   status: boolean
   remark: string | null
   createTime: string
@@ -120,6 +138,7 @@ export interface Transfer {
   fromAccountId: Id
   toAccountId: Id
   amount: number
+  /** 转账日期 yyyy-MM-dd */
   transferDate: string
   remark: string | null
   createTime: string
@@ -132,7 +151,9 @@ export interface Transfer {
 export interface SystemConfig {
   id: Id
   userId: Id
+  /** 配置项键名 */
   configKey: string
+  /** 配置项值 */
   configValue: string | null
   createTime: string
   updateTime: string
@@ -140,17 +161,21 @@ export interface SystemConfig {
 
 /* ------------------------- 表单与请求结构 ------------------------- */
 
+/** 账户新增 / 编辑表单（携带 id 时为编辑） */
 export type AccountForm = Omit<
   Account,
   'id' | 'userId' | 'currentBalance' | 'createTime' | 'updateTime'
 > & { id?: Id }
 
+/** 分类新增 / 编辑表单（携带 id 时为编辑） */
 export type CategoryForm = Omit<Category, 'id' | 'userId' | 'createTime' | 'updateTime' | 'children'> & {
   id?: Id
 }
 
+/** 预算新增 / 编辑表单（携带 id 时为编辑） */
 export type BudgetForm = Omit<Budget, 'id' | 'userId' | 'createTime' | 'updateTime'> & { id?: Id }
 
+/** 账单新增 / 编辑表单（携带 id 时为编辑） */
 export type BillForm = Omit<
   Bill,
   | 'id'
@@ -163,6 +188,7 @@ export type BillForm = Omit<
   | 'accountName'
 > & { id?: Id }
 
+/** 定期账单规则新增 / 编辑表单（携带 id 时为编辑） */
 export type RecurringBillForm = Omit<
   RecurringBill,
   | 'id'
@@ -174,6 +200,7 @@ export type RecurringBillForm = Omit<
   | 'nextDate'
 > & { id?: Id }
 
+/** 转账新增 / 编辑表单（携带 id 时为编辑） */
 export type TransferForm = Omit<
   Transfer,
   'id' | 'userId' | 'createTime' | 'updateTime' | 'fromAccountName' | 'toAccountName'

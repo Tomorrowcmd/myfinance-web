@@ -1,7 +1,24 @@
+/**
+ * 全局路由配置与导航守卫
+ *
+ * 路由结构：
+ * - /login：公开的登录页（meta.public 标记，无需登录）
+ * - /：主布局（需登录），下挂首页总览、收支记账、分类/账户/预算、
+ *   财务统计、定期账单、数据管理、系统设置等业务页面，均为懒加载
+ * - 其余未匹配路径统一重定向到首页总览
+ *
+ * 登录守卫（beforeEach）：
+ * - 未登录（localStorage 无 token）访问非公开页面 → 跳转 /login，
+ *   并携带 redirect 参数，登录成功后可回到原页面
+ * - 已登录访问 /login → 直接进入首页总览
+ *
+ * afterEach：根据路由 meta.title 更新浏览器标签页标题
+ */
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import { TOKEN_KEY } from '@/api/request'
 
+/** 扩展路由 meta 类型：页面标题、菜单图标、是否公开页（无需登录） */
 declare module 'vue-router' {
   interface RouteMeta {
     title?: string
@@ -23,13 +40,16 @@ export const menuRoutes = [
   { path: '/settings', title: '系统设置', icon: 'Setting', desc: '个人资料与系统偏好' },
 ] as const
 
+/** 路由表：页面组件均使用动态 import 懒加载，按路由拆分包 */
 const routes: RouteRecordRaw[] = [
+  // 公开页面：登录
   {
     path: '/login',
     name: 'Login',
     component: () => import('@/views/auth/LoginView.vue'),
     meta: { title: '登录', public: true },
   },
+  // 主布局：包含所有需要登录的业务页面，默认重定向到首页总览
   {
     path: '/',
     component: () => import('@/layouts/MainLayout.vue'),
@@ -91,18 +111,21 @@ const routes: RouteRecordRaw[] = [
       },
     ],
   },
+  // 兜底：未匹配到的路径统一重定向到首页总览
   {
     path: '/:pathMatch(.*)*',
     redirect: '/dashboard',
   },
 ]
 
+/** 创建路由实例：HTML5 history 模式，路由切换后滚动回页面顶部 */
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes,
   scrollBehavior: () => ({ top: 0 }),
 })
 
+/** 全局前置守卫：基于 localStorage 中的 token 控制登录态访问 */
 router.beforeEach((to) => {
   // 获取token
   const token = localStorage.getItem(TOKEN_KEY)
@@ -117,6 +140,7 @@ router.beforeEach((to) => {
   return true
 })
 
+/** 全局后置钩子：按路由元信息设置页面标题 */
 router.afterEach((to) => {
   document.title = to.meta.title ? `${to.meta.title} · MyFinance` : 'MyFinance · 个人财务管理'
 })

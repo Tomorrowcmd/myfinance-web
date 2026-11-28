@@ -1,4 +1,26 @@
 <script setup lang="ts">
+/**
+ * 设置页（系统设置）
+ *
+ * 职责：以双栏卡片布局管理账号与应用设置：
+ * - 个人信息：昵称与头像 URL 编辑，展示用户名与注册时间
+ * - 修改密码：校验原密码、新密码（不少于 6 位）与确认密码一致性
+ * - 记账偏好：默认货币 / 日期格式 / 默认账户 / 默认分类 / 预算超支提醒
+ * - 外观主题：浅色 / 深色一键切换并同步持久化到服务端
+ * - 数据管理：导出 / 导入 / 备份入口（跳转数据管理页）
+ * - 系统信息：应用名称、版本、后端框架、数据库等
+ * - 账号：退出登录（需二次确认）
+ *
+ * 数据来源：
+ * - GET/POST /api/settings        读取与保存用户配置（key-value 形式）
+ * - GET /api/settings/system      系统信息
+ * - PUT /api/auth/password        修改密码
+ * - 个人资料更新与登出经由 user store 完成
+ *
+ * 关键交互：
+ * - 偏好与主题保存为服务端 key-value 配置，保存后刷新全局 appStore 偏好
+ * - 页面初始化时并行加载字典、用户配置与系统信息
+ */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -19,6 +41,7 @@ const appStore = useAppStore()
 const dict = useDictStore()
 const userStore = useUserStore()
 
+/** 是否窄屏（窗口宽度小于 760px），用于决定系统信息描述列表的列数 */
 const narrow = ref(false)
 
 /** 模板中引用的只读数据统一转成 computed，避免直接访问 store / reactive 对象 */
@@ -28,6 +51,7 @@ const isDark = computed(() => appStore.isDark)
 const currentTheme = computed(() => appStore.theme)
 const activeAccounts = computed(() => dict.activeAccounts)
 
+/** 可选的默认货币 */
 const currencyOptions = [
   { label: '人民币 CNY', value: 'CNY' },
   { label: '美元 USD', value: 'USD' },
@@ -36,12 +60,14 @@ const currencyOptions = [
   { label: '日元 JPY', value: 'JPY' },
 ]
 
+/** 可选的日期展示格式 */
 const dateFormatOptions = [
   { label: 'YYYY-MM-DD', value: 'YYYY-MM-DD' },
   { label: 'YYYY/MM/DD', value: 'YYYY/MM/DD' },
   { label: 'MM-DD-YYYY', value: 'MM-DD-YYYY' },
 ]
 
+/** 主题卡片配置：浅色 / 深色 */
 const themeOptions: { value: ThemeMode; label: string; desc: string; icon: string }[] = [
   { value: 'light', label: '浅色模式', desc: '明亮清爽，适合白天使用', icon: 'Sunny' },
   { value: 'dark', label: '深色模式', desc: '低亮度护眼，适合夜间使用', icon: 'Moon' },
@@ -49,7 +75,9 @@ const themeOptions: { value: ThemeMode; label: string; desc: string; icon: strin
 
 /* ------------------------------ 个人信息 ------------------------------ */
 
+/** 个人信息表单（昵称 + 头像 URL） */
 const profileForm = ref({ nickname: '', avatar: '' })
+/** 个人信息校验规则 */
 const profileRules: FormRules = {
   nickname: [
     { required: true, message: '请输入昵称', trigger: 'blur' },
@@ -59,12 +87,15 @@ const profileRules: FormRules = {
 const profileFormRef = ref<FormInstance>()
 const profileSaving = ref(false)
 
+/** 去除首尾空格后的头像地址；为空时 el-avatar 自动回退展示昵称首字 */
 const avatarUrl = computed(() => profileForm.value.avatar.trim())
+/** 格式化后的注册时间，缺失时展示「—」 */
 const registerTime = computed(() => {
   const time = userStore.profile?.createTime
   return time ? formatDateTime(time) : '—'
 })
 
+/** 监听个人资料变化（如首次拉取完成后），同步回填表单 */
 watch(
   () => userStore.profile,
   (user) => {
@@ -74,6 +105,7 @@ watch(
   { immediate: true },
 )
 
+/** 校验并提交个人资料；成功后 user store 会更新全局资料 */
 async function saveProfile(): Promise<void> {
   const instance = profileFormRef.value
   if (!instance) return
@@ -98,10 +130,12 @@ async function saveProfile(): Promise<void> {
 
 /* ------------------------------ 修改密码 ------------------------------ */
 
+/** 修改密码表单 */
 const passwordForm = ref({ oldPassword: '', newPassword: '', confirmPassword: '' })
 const passwordFormRef = ref<FormInstance>()
 const passwordSaving = ref(false)
 
+/** 密码校验规则：必填、新密码不少于 6 位、确认密码需与新密码一致 */
 const passwordRules: FormRules = {
   oldPassword: [{ required: true, message: '请输入原密码', trigger: 'blur' }],
   newPassword: [
@@ -123,6 +157,7 @@ const passwordRules: FormRules = {
   ],
 }
 
+/** 清空密码表单并移除校验状态 */
 function resetPassword(): void {
   passwordForm.value.oldPassword = ''
   passwordForm.value.newPassword = ''
@@ -130,6 +165,7 @@ function resetPassword(): void {
   passwordFormRef.value?.clearValidate()
 }
 
+/** 提交修改密码；校验通过后调用接口，成功后清空表单 */
 async function submitPassword(): Promise<void> {
   const instance = passwordFormRef.value
   if (!instance) return
@@ -155,6 +191,7 @@ async function submitPassword(): Promise<void> {
 
 /* ------------------------------ 记账偏好 ------------------------------ */
 
+/** 记账偏好表单状态 */
 interface PreferenceFormState {
   currency: string
   defaultAccountId: Id | null
@@ -163,6 +200,7 @@ interface PreferenceFormState {
   budgetAlert: boolean
 }
 
+/** 偏好表单本地状态，加载服务端配置后回填；加载失败时保留全局偏好默认值 */
 const preferenceForm = ref<PreferenceFormState>({
   currency: 'CNY',
   defaultAccountId: null,
@@ -174,6 +212,7 @@ const preferenceForm = ref<PreferenceFormState>({
 const preferenceSaving = ref(false)
 const settingsLoading = ref(false)
 
+/** 默认分类级联选择器选项：由支出分类树（至多两级）构建 */
 const categoryOptions = computed(() =>
   dict.categoryTree(2).map((root) => {
     const children = (root.children ?? []).map((child) => ({
@@ -186,12 +225,15 @@ const categoryOptions = computed(() =>
   }),
 )
 
+/** 级联选择器配置：允许选择任意层级，仅抛出选中值而非完整路径 */
 const cascaderProps = { checkStrictly: true, emitPath: false }
 
+/** 从服务端加载用户配置并回填表单；接口不可用时回退到本地（appStore）默认值 */
 async function loadSettings(): Promise<void> {
   settingsLoading.value = true
   try {
     const configs = await listSettings()
+    // 将配置列表转为键值映射，便于按 configKey 取值
     const map = new Map(configs.map((item) => [item.configKey, item.configValue]))
     preferenceForm.value.currency = map.get('currency') || appStore.preferences.currency
     preferenceForm.value.dateFormat = map.get('dateFormat') || appStore.preferences.dateFormat
@@ -209,6 +251,7 @@ async function loadSettings(): Promise<void> {
   }
 }
 
+/** 批量保存记账偏好为 key-value 配置，成功后刷新全局偏好状态 */
 async function savePreferences(): Promise<void> {
   preferenceSaving.value = true
   const form = preferenceForm.value
@@ -239,6 +282,7 @@ async function savePreferences(): Promise<void> {
 
 const themeSaving = ref(false)
 
+/** 切换主题：先本地应用，再持久化到服务端配置 */
 async function selectTheme(value: ThemeMode): Promise<void> {
   if (appStore.theme === value || themeSaving.value) return
   appStore.setTheme(value)
@@ -255,6 +299,7 @@ async function selectTheme(value: ThemeMode): Promise<void> {
 
 /* ------------------------------ 数据管理 ------------------------------ */
 
+/** 数据管理入口卡片配置 */
 interface DataAction {
   title: string
   desc: string
@@ -262,6 +307,7 @@ interface DataAction {
   color: string
 }
 
+/** 数据管理入口：导出 / 导入 / 备份，点击均跳转数据管理页 */
 const dataActions: DataAction[] = [
   {
     title: '导出',
@@ -283,15 +329,18 @@ const dataActions: DataAction[] = [
   },
 ]
 
+/** 跳转数据管理页 */
 function goData(): void {
   router.push('/data')
 }
 
 /* ------------------------------ 系统信息 ------------------------------ */
 
+/** 系统信息（应用名 / 版本 / 后端框架 / 数据库等）；为 null 时模板展示「—」 */
 const systemInfo = ref<SystemInfo | null>(null)
 const systemLoading = ref(false)
 
+/** 加载系统信息；失败时置空由模板兜底展示 */
 async function loadSystemInfo(): Promise<void> {
   systemLoading.value = true
   try {
@@ -307,6 +356,7 @@ async function loadSystemInfo(): Promise<void> {
 
 const loggingOut = ref(false)
 
+/** 退出登录：二次确认后清除登录态与字典缓存，跳转登录页 */
 async function handleLogout(): Promise<void> {
   try {
     await ElMessageBox.confirm('退出后需要重新登录才能继续使用，本地数据不会丢失。', '退出登录', {
@@ -330,10 +380,12 @@ async function handleLogout(): Promise<void> {
 
 /* ------------------------------ 初始化 ------------------------------ */
 
+/** 按窗口宽度判断窄屏，动态调整系统信息描述列表列数 */
 function syncNarrow(): void {
   narrow.value = window.innerWidth < 760
 }
 
+/** 初始化：并行加载字典、用户配置与系统信息，随后拉取最新个人资料 */
 onMounted(async () => {
   syncNarrow()
   window.addEventListener('resize', syncNarrow)
@@ -341,6 +393,7 @@ onMounted(async () => {
   await userStore.fetchProfile()
 })
 
+/** 卸载时移除窗口尺寸监听 */
 onBeforeUnmount(() => {
   window.removeEventListener('resize', syncNarrow)
 })
@@ -351,7 +404,9 @@ onBeforeUnmount(() => {
     <PageHeader title="系统设置" desc="管理个人资料、记账偏好与界面外观，所有设置都会保存到账号" />
 
     <div class="settings__grid">
+      <!-- 区块：左列 -->
       <div class="settings__col">
+        <!-- 区块：个人信息（昵称与头像编辑） -->
         <el-card class="section-card" shadow="never">
           <template #header>
             <div class="section-head">
@@ -402,6 +457,7 @@ onBeforeUnmount(() => {
           </div>
         </el-card>
 
+        <!-- 区块：修改密码 -->
         <el-card class="section-card" shadow="never">
           <template #header>
             <div class="section-head">
@@ -452,6 +508,7 @@ onBeforeUnmount(() => {
           </el-form>
         </el-card>
 
+        <!-- 区块：记账偏好（货币 / 日期格式 / 默认账户 / 默认分类 / 预算提醒） -->
         <el-card v-loading="settingsLoading" class="section-card" shadow="never">
           <template #header>
             <div class="section-head">
@@ -529,7 +586,9 @@ onBeforeUnmount(() => {
         </el-card>
       </div>
 
+      <!-- 区块：右列 -->
       <div class="settings__col">
+        <!-- 区块：外观主题（浅色 / 深色一键切换） -->
         <el-card class="section-card" shadow="never">
           <template #header>
             <div class="section-head">
@@ -579,6 +638,7 @@ onBeforeUnmount(() => {
           <p class="section-tip">主题会同时保存到账号配置，下次登录自动应用。</p>
         </el-card>
 
+        <!-- 区块：数据管理（导出 / 导入 / 备份入口） -->
         <el-card class="section-card" shadow="never">
           <template #header>
             <div class="section-head">
@@ -611,6 +671,7 @@ onBeforeUnmount(() => {
           </div>
         </el-card>
 
+        <!-- 区块：系统信息（运行环境与版本） -->
         <el-card class="section-card" shadow="never">
           <template #header>
             <div class="section-head">
@@ -645,6 +706,7 @@ onBeforeUnmount(() => {
           </el-descriptions>
         </el-card>
 
+        <!-- 区块：账号（退出登录，危险操作样式） -->
         <el-card class="section-card section-card--danger" shadow="never">
           <template #header>
             <div class="section-head__title">账号</div>

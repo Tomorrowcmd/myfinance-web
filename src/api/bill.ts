@@ -1,3 +1,7 @@
+/**
+ * 收支账单相关接口
+ * 对应后端前缀：/api/bills（分页查询 / 合计 / 增删改查 / 批量删除 / 批量导入）
+ */
 import { del, get, post, put } from './request'
 import type { Bill, BillForm, BillQuery, BillSummary, Id, PageResult } from '@/types'
 

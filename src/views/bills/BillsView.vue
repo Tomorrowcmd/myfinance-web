@@ -1,4 +1,16 @@
 <script setup lang="ts">
+/**
+ * 账单页（收支记账）
+ *
+ * 职责：按多条件筛选分页展示账单列表，汇总当前筛选条件下的收入 / 支出 / 结余 / 笔数，
+ *      并提供账单的新增 / 编辑 / 复制 / 删除、批量删除以及 CSV 导入导出能力。
+ * 数据来源：/api/bill 相关接口（listBills / getBillSummary / deleteBill / batchDeleteBills / importBills），
+ *      分类与账户字典来自 dict store；账单表单由 BillFormDialog 组件承担。
+ * 关键交互：
+ * - 筛选条件（日期区间 / 类型 / 分类 / 账户 / 金额区间 / 关键词）组装为 BillQuery 提交后端，列表与汇总并发请求；
+ * - CSV 解析与校验全部在前端完成：解析后逐行校验并预览，确认后分批提交；
+ * - 账单发生增删改后通过 appStore.bumpBills() 通知其他页面（如概览）刷新。
+ */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import dayjs from 'dayjs'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -19,6 +31,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import CategoryIcon from '@/components/CategoryIcon.vue'
 import BillFormDialog from '@/components/BillFormDialog.vue'
 
+/** CSV 导入预览行：原始文本 + 校验错误信息 + 待提交载荷（校验不通过时 payload 为 null） */
 interface ImportRow {
   index: number
   date: string
@@ -34,6 +47,7 @@ interface ImportRow {
 const appStore = useAppStore()
 const dict = useDictStore()
 
+/** 默认筛选日期区间：当前自然月 */
 const defaultRange = (): [string, string] => {
   const range = monthRange(currentMonth())
   return [range.startDate, range.endDate]
@@ -41,6 +55,7 @@ const defaultRange = (): [string, string] => {
 
 const initialRange = defaultRange()
 
+/** 筛选表单：日期区间、类型、分类、账户、金额区间、关键词（空值提交时转为 undefined） */
 const filters = reactive({
   startDate: initialRange[0] as string | null,
   endDate: initialRange[1] as string | null,
@@ -52,6 +67,7 @@ const filters = reactive({
   keyword: '',
 })
 
+/** 列表数据与分页 / 排序状态 */
 const loading = ref(false)
 const exporting = ref(false)
 const records = ref<Bill[]>([])
@@ -63,20 +79,25 @@ const sortOrder = ref<'asc' | 'desc'>('desc')
 const selectedRows = ref<Bill[]>([])
 const summary = ref<BillSummary>({ income: 0, expense: 0, balance: 0, count: 0 })
 
+/** 账单新增 / 编辑 / 复制弹窗状态 */
 const dialogVisible = ref(false)
 const dialogMode = ref<'create' | 'edit' | 'copy'>('create')
 const editingBill = ref<Bill | null>(null)
 
+/** CSV 导入弹窗状态 */
 const importVisible = ref(false)
 const importing = ref(false)
 const importPreview = ref<ImportRow[]>([])
 const importFileName = ref('')
 
+/** 筛选栏分类下拉选项（字典平铺列表，模板中按类型分组展示） */
 const categoryOptions = computed(() => dict.categories)
+/** 筛选栏账户下拉选项 */
 const accountOptions = computed(() => dict.accounts)
 
 type QuickRangeKey = 'today' | 'week' | 'month' | 'lastMonth' | 'year'
 
+/** 快捷日期区间按钮配置 */
 const quickRangeOptions: { key: QuickRangeKey; label: string }[] = [
   { key: 'today', label: '今天' },
   { key: 'week', label: '本周' },
@@ -115,11 +136,13 @@ function applyQuickRange(key: QuickRangeKey): void {
   search()
 }
 
+/** 当前日期区间是否命中某个快捷选项（用于高亮对应按钮） */
 function isQuickRange(key: QuickRangeKey): boolean {
   const [start, end] = quickRange(key)
   return filters.startDate === start && filters.endDate === end
 }
 
+/** 将筛选表单与排序状态组装为后端查询参数对象，空值统一转为 undefined */
 function buildQuery(): BillQuery {
   const query: BillQuery = {
     type: filters.type === '' ? undefined : filters.type,
@@ -131,12 +154,14 @@ function buildQuery(): BillQuery {
     sortBy: sortBy.value,
     sortOrder: sortOrder.value,
   }
+  // 日期区间可选：仅在填写时传给后端
   const range = [filters.startDate, filters.endDate] as const
   if (range[0]) query.startDate = range[0]
   if (range[1]) query.endDate = range[1]
   return query
 }
 
+/** 拉取数据：并发请求分页列表与当前筛选条件下的汇总 */
 async function load(): Promise<void> {
   loading.value = true
   try {
@@ -162,12 +187,14 @@ function normalizeDateRange(): void {
   }
 }
 
+/** 查询：先纠正日期区间，回到第 1 页后重新加载 */
 function search(): void {
   normalizeDateRange()
   page.value = 1
   load()
 }
 
+/** 重置筛选与排序为默认值（本月、按账单日期倒序）并查询 */
 function reset(): void {
   const range = defaultRange()
   filters.startDate = range[0]
@@ -184,8 +211,10 @@ function reset(): void {
   load()
 }
 
+/** 表头排序回调：将 Element Plus 的排序方向映射为后端字段 */
 function handleSortChange(payload: { prop: string; order: string | null }): void {
   if (!payload.order) {
+    // 取消排序时回到默认：按账单日期倒序
     sortBy.value = 'billDate'
     sortOrder.value = 'desc'
   } else {
@@ -200,29 +229,34 @@ function handleSortChange(payload: { prop: string; order: string | null }): void
   load()
 }
 
+/** 根据日期返回中文星期文案 */
 function weekday(date: string): string {
   const labels = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
   return labels[dayjs(date).day()] ?? ''
 }
 
+/** 以新增模式打开账单弹窗 */
 function openCreate(): void {
   editingBill.value = null
   dialogMode.value = 'create'
   dialogVisible.value = true
 }
 
+/** 以编辑模式打开账单弹窗 */
 function openEdit(bill: Bill): void {
   editingBill.value = bill
   dialogMode.value = 'edit'
   dialogVisible.value = true
 }
 
+/** 以复制模式打开账单弹窗（基于已有账单预填） */
 function openCopy(bill: Bill): void {
   editingBill.value = bill
   dialogMode.value = 'copy'
   dialogVisible.value = true
 }
 
+/** 删除单笔账单：确认后删除并重新加载 */
 async function remove(bill: Bill): Promise<void> {
   try {
     await ElMessageBox.confirm(
@@ -236,10 +270,12 @@ async function remove(bill: Bill): Promise<void> {
   await deleteBill(bill.id)
   ElMessage.success('账单已删除')
   appStore.bumpBills()
+  // 当前页仅剩一条时回退一页，避免停留在空页
   if (records.value.length === 1 && page.value > 1) page.value -= 1
   await load()
 }
 
+/** 批量删除选中的账单 */
 async function batchRemove(): Promise<void> {
   if (selectedRows.value.length === 0) return
   try {
@@ -258,6 +294,7 @@ async function batchRemove(): Promise<void> {
   await load()
 }
 
+/** CSV 导出列定义：表头与取值逻辑（类型转中文文案、金额保留两位小数） */
 const exportColumns: CsvColumn<Bill>[] = [
   { title: '日期', value: (bill) => bill.billDate },
   { title: '类型', value: (bill) => (bill.type === 1 ? '收入' : '支出') },
@@ -273,6 +310,7 @@ const exportColumns: CsvColumn<Bill>[] = [
   { title: '备注', value: (bill) => bill.remark ?? '' },
 ]
 
+/** 导出当前筛选条件下的账单为 CSV（一次最多取 10 万条）并触发下载 */
 async function exportCsv(): Promise<void> {
   exporting.value = true
   try {
@@ -282,6 +320,7 @@ async function exportCsv(): Promise<void> {
       return
     }
     const csv = toCsv(exportColumns, result.records)
+    // 文件名后缀取日期区间，无区间时标记为「全部」
     const suffix = filters.startDate && filters.endDate
       ? `${filters.startDate}_${filters.endDate}`
       : (filters.startDate ?? filters.endDate ?? '全部')
@@ -294,12 +333,14 @@ async function exportCsv(): Promise<void> {
 
 /* ------------------------------ CSV 导入 ------------------------------ */
 
+/** 打开导入弹窗并清空上一次的预览 */
 function openImport(): void {
   importPreview.value = []
   importFileName.value = ''
   importVisible.value = true
 }
 
+/** 选择文件后：读取并解析 CSV，在前端逐行校验，生成导入预览 */
 async function handleImportFile(file: UploadFile): Promise<void> {
   const raw = file.raw
   if (!raw) return
@@ -313,6 +354,7 @@ async function handleImportFile(file: UploadFile): Promise<void> {
     ElMessage.error('文件内容为空或格式不正确')
     return
   }
+  // 按表头名称定位列下标，备注列可选
   const header = rows[0] ?? []
   const headerIndex = (name: string): number => header.findIndex((cell) => cell.trim() === name)
   const columns = {
@@ -334,10 +376,12 @@ async function handleImportFile(file: UploadFile): Promise<void> {
     return
   }
 
+  // 构建分类 / 账户的「名称 -> 实体」查找表，便于逐行匹配
   const categoryMap = new Map(dict.categories.map((item) => [`${item.type}:${item.name}`, item]))
   const categoryNameMap = new Map(dict.categories.map((item) => [item.name, item]))
   const accountMap = new Map(dict.accounts.map((item) => [item.name, item]))
 
+  // 逐行解析校验数据行（最多处理前 5000 行，避免超大文件卡死页面）
   const preview: ImportRow[] = rows.slice(1, 5001).map((row, index) => {
     const date = (row[columns.date] ?? '').trim()
     const typeText = (row[columns.type] ?? '').trim()
@@ -356,6 +400,7 @@ async function handleImportFile(file: UploadFile): Promise<void> {
     const amount = Number(amountText)
     if (!error && (!Number.isFinite(amount) || amount <= 0)) error = '金额必须大于 0'
 
+    // 分类优先按「类型:名称」精确匹配，匹配不到再退回全局名称匹配
     const category =
       (type ? categoryMap.get(`${type}:${categoryName}`) : undefined) ?? categoryNameMap.get(categoryName)
     if (!error && !category) error = `分类「${categoryName}」不存在`
@@ -392,8 +437,10 @@ async function handleImportFile(file: UploadFile): Promise<void> {
   importFileName.value = raw.name
 }
 
+/** 预览中校验通过（有 payload）的行，只有这些行会被提交 */
 const validImportRows = computed(() => importPreview.value.filter((item) => item.payload))
 
+/** 确认导入：有效行每 200 条分批提交，完成后刷新列表与字典 */
 async function confirmImport(): Promise<void> {
   if (validImportRows.value.length === 0) {
     ElMessage.warning('没有可以导入的有效数据')
@@ -404,6 +451,7 @@ async function confirmImport(): Promise<void> {
     let success = 0
     let failed = 0
     const payloads = validImportRows.value.map((item) => item.payload as BillForm)
+    // 分批提交（每批 200 条），避免单次请求体过大
     for (let index = 0; index < payloads.length; index += 200) {
       const result = await importBills(payloads.slice(index, index + 200))
       success += result.success
@@ -418,26 +466,31 @@ async function confirmImport(): Promise<void> {
   }
 }
 
+/** 表格多选回调：缓存选中行供批量删除使用 */
 function handleSelectionChange(rows: Bill[]): void {
   selectedRows.value = rows
 }
 
+/** 切换每页条数：回到第 1 页重新加载 */
 function handleSizeChange(value: number): void {
   size.value = value
   page.value = 1
   load()
 }
 
+/** 翻页 */
 function handleCurrentChange(value: number): void {
   page.value = value
   load()
 }
 
+/** 初始化：先加载分类 / 账户字典，再加载账单列表 */
 onMounted(async () => {
   await dict.loadAll()
   await load()
 })
 
+/** 其他页面发生账单变更（billVersion 递增）时自动刷新列表 */
 watch(
   () => appStore.billVersion,
   () => load(),
@@ -446,6 +499,7 @@ watch(
 
 <template>
   <div class="bills">
+    <!-- 区块：页头（标题描述 + 新增账单入口） -->
     <PageHeader title="收支记账" desc="每一笔收入与支出，都可以在这里被清晰记录">
       <template #actions>
         <el-button type="primary" @click="openCreate">
@@ -455,6 +509,7 @@ watch(
       </template>
     </PageHeader>
 
+    <!-- 区块：筛选栏（日期区间 + 快捷区间 / 类型 / 分类 / 账户 / 金额 / 关键词） -->
     <el-card class="filter-card" shadow="never">
       <div class="filter-grid">
         <div class="filter-item filter-item--range">
@@ -578,6 +633,7 @@ watch(
       </div>
     </el-card>
 
+    <!-- 区块：汇总条（当前筛选条件下的收入 / 支出 / 结余 / 笔数） -->
     <div class="summary-strip">
       <div class="summary-item">
         <span class="summary-item__label">收入合计</span>
@@ -599,6 +655,7 @@ watch(
       </div>
     </div>
 
+    <!-- 区块：账单列表（工具栏 + 表格 + 分页） -->
     <el-card class="table-card" shadow="never">
       <div class="table-toolbar">
         <div class="table-toolbar__left">
@@ -725,12 +782,14 @@ watch(
       </div>
     </el-card>
 
+    <!-- 区块：账单新增 / 编辑 / 复制弹窗 -->
     <BillFormDialog
       v-model="dialogVisible"
       :bill="editingBill"
       :mode="dialogMode"
     />
 
+    <!-- 区块：CSV 导入弹窗（拖拽上传 + 逐行校验预览 + 确认导入） -->
     <el-dialog
       v-model="importVisible"
       title="导入 CSV 账单"
