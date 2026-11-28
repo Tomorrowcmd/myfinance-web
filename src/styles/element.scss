@@ -1,0 +1,74 @@
+@use './variables.scss' as *;
+
+// Element Plus 细节统一：圆角、阴影、表格、卡片
+.el-button {
+  font-weight: 500;
+}
+
+.el-card {
+  border-radius: var(--mf-radius);
+  border-color: var(--mf-border);
+  background: var(--mf-panel);
+}
+
+.el-table {
+  --el-table-border-color: var(--mf-border);
+  --el-table-header-bg-color: var(--mf-panel-soft);
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-row-hover-bg-color: var(--mf-brand-soft);
+  background: transparent;
+
+  th.el-table__cell {
+    font-weight: 600;
+    color: var(--mf-text-secondary);
+  }
+}
+
+.el-dialog {
+  border-radius: var(--mf-radius);
+  padding: 20px 22px;
+
+  .el-dialog__header {
+    padding-bottom: 12px;
+    margin-right: 0;
+  }
+
+  .el-dialog__title {
+    font-weight: 600;
+    font-size: 17px;
+  }
+}
+
+.el-drawer {
+  .el-drawer__header {
+    margin-bottom: 12px;
+    font-weight: 600;
+  }
+}
+
+.el-segmented {
+  --el-segmented-item-selected-bg-color: var(--mf-panel);
+  --el-segmented-bg-color: var(--mf-panel-soft);
+}
+
+.el-form-item__label {
+  font-weight: 500;
+  color: var(--mf-text-secondary);
+}
+
+.el-popper.is-light {
+  border-radius: 10px;
+}
+
+.el-message-box {
+  border-radius: var(--mf-radius);
+}
+
+.el-tabs__item {
+  font-weight: 500;
+}
+
+.el-empty {
+  --el-empty-padding: 24px 0;
+}

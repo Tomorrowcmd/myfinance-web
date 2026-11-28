@@ -1,0 +1,147 @@
+@use './variables.scss' as *;
+@use './element.scss';
+
+:root {
+  --mf-brand: #{$brand};
+  --mf-brand-soft: rgba(59, 130, 246, 0.1);
+  --mf-bg: #f3f5f9;
+  --mf-panel: #ffffff;
+  --mf-panel-soft: #f8fafc;
+  --mf-border: #e9edf4;
+  --mf-text: #1f2937;
+  --mf-text-secondary: #6b7280;
+  --mf-text-muted: #9ca3af;
+  --mf-sidebar-bg: #ffffff;
+  --mf-header-bg: rgba(255, 255, 255, 0.82);
+  --mf-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+  --mf-radius: 16px;
+  --mf-income: #{$success};
+  --mf-expense: #{$danger};
+
+  // Element Plus 主题色
+  --el-color-primary: #3b82f6;
+  --el-color-primary-light-3: #78a8f9;
+  --el-color-primary-light-5: #9dc0fb;
+  --el-color-primary-light-7: #c2d8fc;
+  --el-color-primary-light-8: #d5e3fd;
+  --el-color-primary-light-9: #eaf2fe;
+  --el-color-primary-dark-2: #2563eb;
+  --el-color-success: #10b981;
+  --el-color-danger: #ef4444;
+  --el-color-warning: #f59e0b;
+  --el-border-radius-base: 8px;
+  --el-font-family: 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial,
+    'Noto Sans SC', sans-serif;
+}
+
+html.dark {
+  --mf-bg: #0d1117;
+  --mf-panel: #161b22;
+  --mf-panel-soft: #1b2230;
+  --mf-border: #262d3a;
+  --mf-text: #e5e7eb;
+  --mf-text-secondary: #9ca3af;
+  --mf-text-muted: #6b7280;
+  --mf-sidebar-bg: #12161d;
+  --mf-header-bg: rgba(18, 22, 29, 0.84);
+  --mf-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  --mf-brand-soft: rgba(59, 130, 246, 0.16);
+  --el-bg-color: #161b22;
+  --el-bg-color-overlay: #1b2230;
+  --el-fill-color-blank: #161b22;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--el-font-family);
+  color: var(--mf-text);
+  background: var(--mf-bg);
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+a {
+  color: var(--mf-brand);
+  text-decoration: none;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.42);
+  border-radius: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.text-income {
+  color: var(--mf-income);
+}
+
+.text-expense {
+  color: var(--mf-expense);
+}
+
+.text-secondary {
+  color: var(--mf-text-secondary);
+}
+
+.text-muted {
+  color: var(--mf-text-muted);
+}
+
+.money {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
+.flex-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.gap-8 {
+  gap: 8px;
+}
+
+.mt-16 {
+  margin-top: 16px;
+}
+
+// 页面过渡
+.fade-slide-enter-active,
+.fade-slide-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.fade-slide-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.fade-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@include mobile {
+  .el-dialog {
+    --el-dialog-width: 92vw !important;
+  }
+}

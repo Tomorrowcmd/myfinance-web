@@ -1,0 +1,44 @@
+// 仅存放变量与 mixin，通过 vite 的 additionalData 全局注入，不产生任何 CSS 输出
+
+$brand: #3b82f6;
+$brand-dark: #2563eb;
+$success: #10b981;
+$danger: #ef4444;
+$warning: #f59e0b;
+
+$sidebar-width: 236px;
+$sidebar-collapsed-width: 68px;
+$header-height: 64px;
+
+$radius-sm: 8px;
+$radius-base: 12px;
+$radius-lg: 18px;
+
+$breakpoint-sm: 640px;
+$breakpoint-md: 900px;
+$breakpoint-lg: 1200px;
+
+@mixin mobile {
+  @media (max-width: #{$breakpoint-md - 1px}) {
+    @content;
+  }
+}
+
+@mixin tablet {
+  @media (max-width: #{$breakpoint-lg - 1px}) {
+    @content;
+  }
+}
+
+@mixin card {
+  background: var(--mf-panel);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius);
+  box-shadow: var(--mf-shadow);
+}
+
+@mixin ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
