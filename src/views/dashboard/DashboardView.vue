@@ -46,8 +46,6 @@ const month = ref(currentMonth())
 const loading = ref(true)
 /** 仪表盘接口返回的完整数据，加载完成前为 null */
 const data = ref<DashboardData | null>(null)
-/** 每日趋势图显示模式：全部 / 仅收入 / 仅支出 */
-const trendMode = ref<'all' | 'income' | 'expense'>('all')
 
 /** 数据未就绪时的空统计占位，避免模板读取到 undefined */
 const emptyOverview: OverviewStat = {
@@ -67,7 +65,7 @@ const emptyOverview: OverviewStat = {
   billCount: 0,
 }
 
-/** 本月收支总览（收入/支出/结余/储蓄率/今日收支/上月环比等） */
+/** 本月统计概览（支出、今日支出、上月对比等；后端仍返回收入相关字段，首页不再展示） */
 const overview = computed<OverviewStat>(() => data.value?.overview ?? emptyOverview)
 /** 最近 10 笔账单 */
 const recentBills = computed(() => data.value?.recentBills ?? [])
@@ -100,39 +98,23 @@ const expenseCategories = computed(() => data.value?.expenseCategories ?? [])
 /** 当前月份的展示文案（如「2026 年 11 月」），用于页头与图表副标题 */
 const monthLabel = computed(() => formatMonthLabel(month.value))
 
-/** 顶部三张统计卡片配置：本月收入/支出/结余，含环比涨跌与上月参考值 */
-const statCards = computed(() => [
-  {
-    title: '本月收入',
-    value: overview.value.income,
-    icon: 'TrendCharts',
-    color: '#10b981',
-    trend: overview.value.incomeChange,
-    goodWhenUp: true,
-    hint: `上月 ¥${formatMoney(overview.value.lastMonthIncome)}`,
-  },
-  {
-    title: '本月支出',
-    value: overview.value.expense,
-    icon: 'ShoppingCart',
-    color: '#ef4444',
-    trend: overview.value.expenseChange,
-    goodWhenUp: false,
-    hint: `上月 ¥${formatMoney(overview.value.lastMonthExpense)}`,
-  },
-  {
-    title: '本月结余',
-    value: overview.value.balance,
-    icon: 'Money',
-    color: '#3b82f6',
-    trend: null,
-    goodWhenUp: true,
-    hint: `上月 ¥${formatMoney(overview.value.lastMonthBalance)}`,
-  },
-])
+/** 当前月份天数 / 已过天数，用于计算日均支出 */
+const daysInMonth = computed(() => dayjs(`${month.value}-01`).daysInMonth())
+const elapsedDays = computed(() => (isCurrentMonth.value ? Math.max(dayjs().date(), 1) : daysInMonth.value))
 
-/** 储蓄率换算为整数百分比（后端返回小数比例） */
-const savingRatePercent = computed(() => Math.round(overview.value.savingRate * 100))
+/** 日均支出：本月支出 ÷ 已过天数；查看历史月份时按整月天数计算 */
+const avgDailyExpense = computed(() => overview.value.expense / elapsedDays.value)
+
+/** 预算剩余（超支时按 0 展示，超支金额放到提示文案里） */
+const budgetRemaining = computed(() => Math.max(totalBudget.value?.remaining ?? 0, 0))
+
+/** 预算卡片底部提示 */
+const budgetHint = computed(() => {
+  const budget = totalBudget.value
+  if (!budget) return '本月未设置预算'
+  if (budget.over) return `已超支 ¥${formatMoney(-budget.remaining)}`
+  return `预算 ¥${formatMoney(budget.amount)} · 已用 ${formatPercent(budget.percent)}`
+})
 
 /** 按当前选中月份拉取仪表盘数据 */
 async function load(): Promise<void> {
@@ -145,38 +127,12 @@ async function load(): Promise<void> {
   }
 }
 
-/** 每日收支趋势折线图配置（当月每日收入/支出） */
+/** 每日支出趋势折线图配置（当月每日支出） */
 const dailyOption = computed<EChartsOption>(() => {
   const trend = data.value?.dailyTrend ?? []
-  // 先定义收入/支出两条系列，末尾再按 trendMode 过滤
-  const series = [
-    {
-      name: '收入',
-      type: 'line' as const,
-      smooth: true,
-      showSymbol: false,
-      data: trend.map((item) => item.income),
-      lineStyle: { width: 2.4, color: '#10b981' },
-      itemStyle: { color: '#10b981' },
-      areaStyle: { color: areaGradient('#10b981') },
-    },
-    {
-      name: '支出',
-      type: 'line' as const,
-      smooth: true,
-      showSymbol: false,
-      data: trend.map((item) => item.expense),
-      lineStyle: { width: 2.4, color: '#ef4444' },
-      itemStyle: { color: '#ef4444' },
-      areaStyle: { color: areaGradient('#ef4444') },
-    },
-    // trendMode 为 'all' 时保留全部系列，否则只保留对应的收入/支出系列
-  ].filter((item) => trendMode.value === 'all' || item.name === (trendMode.value === 'income' ? '收入' : '支出'))
-
   return {
     tooltip: { trigger: 'axis', formatter: (params: unknown) => moneyTooltip(params as never) },
-    legend: { top: 0, right: 0, itemWidth: 10, itemHeight: 10, icon: 'circle' },
-    grid: { left: 4, right: 10, top: 36, bottom: 0, containLabel: true },
+    grid: { left: 4, right: 10, top: 12, bottom: 0, containLabel: true },
     xAxis: {
       type: 'category',
       boundaryGap: false,
@@ -184,42 +140,36 @@ const dailyOption = computed<EChartsOption>(() => {
       axisLabel: { interval: 'auto' },
     },
     yAxis: { type: 'value', axisLabel: { formatter: moneyAxisLabel } },
-    series,
+    series: [
+      {
+        name: '支出',
+        type: 'line',
+        smooth: true,
+        showSymbol: false,
+        data: trend.map((item) => item.expense),
+        lineStyle: { width: 2.4, color: '#ef4444' },
+        itemStyle: { color: '#ef4444' },
+        areaStyle: { color: areaGradient('#ef4444') },
+      },
+    ],
   }
 })
 
-/** 月度收支对比图配置：当年各月收入/支出柱状图 + 结余折线 */
+/** 月度支出趋势：当年各月支出柱状图 */
 const monthlyOption = computed<EChartsOption>(() => {
   const trend = data.value?.monthlyTrend ?? []
   return {
     tooltip: { trigger: 'axis', formatter: (params: unknown) => moneyTooltip(params as never) },
-    legend: { top: 0, right: 0, itemWidth: 10, itemHeight: 10, icon: 'circle' },
-    grid: { left: 4, right: 10, top: 36, bottom: 0, containLabel: true },
+    grid: { left: 4, right: 10, top: 12, bottom: 0, containLabel: true },
     xAxis: { type: 'category', data: trend.map((item) => item.label) },
     yAxis: { type: 'value', axisLabel: { formatter: moneyAxisLabel } },
     series: [
       {
-        name: '收入',
-        type: 'bar',
-        barMaxWidth: 14,
-        itemStyle: { color: '#10b981', borderRadius: [4, 4, 0, 0] },
-        data: trend.map((item) => item.income),
-      },
-      {
         name: '支出',
         type: 'bar',
-        barMaxWidth: 14,
+        barMaxWidth: 18,
         itemStyle: { color: '#ef4444', borderRadius: [4, 4, 0, 0] },
         data: trend.map((item) => item.expense),
-      },
-      {
-        name: '结余',
-        type: 'line',
-        smooth: true,
-        showSymbol: false,
-        itemStyle: { color: '#3b82f6' },
-        lineStyle: { width: 2 },
-        data: trend.map((item) => item.balance),
       },
     ],
   }
@@ -281,7 +231,7 @@ watch(
 
 <template>
   <div class="dashboard">
-    <PageHeader title="首页总览" :desc="`${monthLabel}的收支概况，一眼看清钱花在了哪里`">
+    <PageHeader title="首页总览" :desc="`${monthLabel}的支出概况，一眼看清钱花在了哪里`">
       <template #actions>
         <el-date-picker
           v-model="month"
@@ -298,43 +248,55 @@ watch(
       </template>
     </PageHeader>
 
-    <!-- 区块：统计卡片（本月收入/支出/结余、今日收支、储蓄率） -->
+    <!-- 区块：支出统计卡片（本月支出 / 今日支出 / 日均支出 / 预算剩余） -->
     <div class="stat-grid">
       <StatCard
-        v-for="card in statCards"
-        :key="card.title"
-        :title="card.title"
-        :value="card.value"
-        :icon="card.icon"
-        :color="card.color"
-        :trend="card.trend"
-        :trend-good-when-up="card.goodWhenUp"
-        :hint="card.hint"
+        title="本月支出"
+        :value="overview.expense"
+        icon="ShoppingCart"
+        color="#ef4444"
+        :trend="overview.expenseChange"
+        :trend-good-when-up="false"
+        :hint="`上月 ¥${formatMoney(overview.lastMonthExpense)}`"
         :loading="loading"
       />
 
-      <div v-loading="loading" class="today-card">
-        <div class="today-card__head">
-          <span class="today-card__icon"><el-icon><Sunny /></el-icon></span>
-          <span>今日收支</span>
-        </div>
-        <div class="today-card__row">
-          <span class="text-secondary">收入</span>
-          <b class="money text-income">+¥{{ formatMoney(overview.todayIncome) }}</b>
-        </div>
-        <div class="today-card__row">
-          <span class="text-secondary">支出</span>
-          <b class="money text-expense">-¥{{ formatMoney(overview.todayExpense) }}</b>
-        </div>
-      </div>
+      <StatCard
+        v-if="isCurrentMonth"
+        title="今日支出"
+        :value="overview.todayExpense"
+        icon="Sunny"
+        color="#f59e0b"
+        hint="今天已记录的支出"
+        :loading="loading"
+      />
+      <StatCard
+        v-else
+        title="本月笔数"
+        :value="String(overview.billCount)"
+        prefix=""
+        icon="Document"
+        color="#f59e0b"
+        hint="当月记录笔数"
+        :loading="loading"
+      />
 
       <StatCard
-        title="本月储蓄率"
-        :value="`${savingRatePercent}%`"
-        icon="PieChart"
+        title="日均支出"
+        :value="avgDailyExpense"
+        icon="Histogram"
         color="#8b5cf6"
-        prefix=""
-        :hint="`结余 ¥${formatMoney(overview.balance)}`"
+        :hint="isCurrentMonth ? `本月已过 ${elapsedDays} 天` : `按整月 ${daysInMonth} 天计算`"
+        :loading="loading"
+      />
+
+      <StatCard
+        title="本月预算剩余"
+        :value="totalBudget ? budgetRemaining : '—'"
+        :prefix="totalBudget ? '¥' : ''"
+        icon="Wallet"
+        color="#3b82f6"
+        :hint="budgetHint"
         :loading="loading"
       />
     </div>
@@ -342,27 +304,19 @@ watch(
     <div class="dashboard__grid">
       <!-- 主内容区：趋势图、月度对比、最近账单 -->
       <div class="dashboard__main">
-        <!-- 区块：每日收支趋势（支持 全部/收入/支出 切换） -->
+        <!-- 区块：每日支出趋势 -->
         <ChartPanel
-          title="每日收支趋势"
-          :subtitle="`${monthLabel} · 共 ${overview.billCount} 笔账单`"
+          title="每日支出趋势"
+          :subtitle="`${monthLabel} · 共 ${overview.billCount} 笔记录`"
           :option="dailyOption"
           :loading="loading"
           height="280px"
-        >
-          <template #extra>
-            <el-radio-group v-model="trendMode" size="small">
-              <el-radio-button value="all">全部</el-radio-button>
-              <el-radio-button value="income">收入</el-radio-button>
-              <el-radio-button value="expense">支出</el-radio-button>
-            </el-radio-group>
-          </template>
-        </ChartPanel>
+        />
 
-        <!-- 区块：月度收支对比 -->
+        <!-- 区块：月度支出趋势 -->
         <ChartPanel
-          title="月度收支对比"
-          :subtitle="`${overview.year} 年各月收入、支出与结余`"
+          title="月度支出趋势"
+          :subtitle="`${overview.year} 年各月支出`"
           :option="monthlyOption"
           :loading="loading"
           height="270px"
@@ -374,7 +328,7 @@ watch(
             <div class="card-head">
               <div>
                 <div class="card-head__title">最近 10 笔账单</div>
-                <div class="card-head__sub">最新产生的收支记录</div>
+                <div class="card-head__sub">最新产生的支出记录</div>
               </div>
               <el-link type="primary" :underline="false" @click="goBills">查看全部</el-link>
             </div>
@@ -567,65 +521,15 @@ watch(
 
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
 
-  // 中等宽度：首行 3 张，次行 2 张平分，避免最后一行空一列
-  @media (max-width: 1400px) and (min-width: 900px) {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-
-    > * {
-      grid-column: span 2;
-    }
-
-    > :nth-child(4),
-    > :nth-child(5) {
-      grid-column: span 3;
-    }
-  }
-
-  @include mobile {
+  @include tablet {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   @media (max-width: 480px) {
     grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.today-card {
-  @include card;
-  padding: 18px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 8px;
-
-  &__head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 13px;
-    color: var(--mf-text-secondary);
-    margin-bottom: 2px;
-  }
-
-  &__icon {
-    width: 26px;
-    height: 26px;
-    border-radius: 8px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: #f59e0b;
-    background: rgba(245, 158, 11, 0.12);
-  }
-
-  &__row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 14px;
   }
 }
 
