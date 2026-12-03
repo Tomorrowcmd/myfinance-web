@@ -3,14 +3,14 @@
  * 账户管理页
  *
  * 页面职责：
- * - 账户卡片列表：展示当前余额/初始余额/类型/状态，支持启用与停用切换
+ * - 账户卡片列表：展示手动维护的当前余额/类型/状态，支持启用与停用切换
  * - 资产概览：资产总额、账户数量、本月收入/支出统计卡片
  * - 资金分布：按当前余额统计的环形图与余额排行（仅启用账户，负余额按 0 计入）
  * - 账户维护：新增 / 编辑 / 删除账户（已产生账单或转账的账户不可删除，可停用）
  * - 账户转账：账户间资金转移，转账不计入收入或支出
  * - 收支明细：按日期区间查看单个账户的收支汇总与账单列表
  *
- * 余额口径：初始余额 + 收入 − 支出 + 转入 − 转出
+ * 余额口径：手动维护。记账（收入/支出）不改余额，只有账户转账会调整转出、转入账户的余额。
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import dayjs from 'dayjs'
@@ -98,10 +98,10 @@ const activeAccounts = computed(() => accounts.value.filter((item) => item.statu
 const totalAssets = computed(() =>
   activeAccounts.value.reduce((sum, item) => sum + Number(item.currentBalance || 0), 0),
 )
-/** 本月收入（月初至今） */
-const monthIncome = computed(() => monthReport.value?.income ?? 0)
 /** 本月支出（月初至今） */
 const monthExpense = computed(() => monthReport.value?.expense ?? 0)
+/** 本月账单笔数（月初至今） */
+const monthBillCount = computed(() => monthReport.value?.billCount ?? 0)
 const monthStartLabel = dayjs().startOf('month').format('M月D日')
 const todayLabel = dayjs().format('M月D日')
 
@@ -214,7 +214,8 @@ interface AccountFormState {
   id: Id | null
   name: string
   type: AccountType
-  initialBalance: number
+  /** 手动维护的当前余额 */
+  currentBalance: number
   currency: string
   icon: string
   color: string
@@ -228,7 +229,7 @@ function emptyAccountForm(): AccountFormState {
     id: null,
     name: '',
     type: 1,
-    initialBalance: 0,
+    currentBalance: 0,
     currency: 'CNY',
     icon: 'Wallet',
     color: COLOR_OPTIONS[0] ?? '#5B8FF9',
@@ -252,7 +253,7 @@ const accountRules: FormRules = {
   ],
   type: [{ required: true, message: '请选择账户类型', trigger: 'change' }],
   currency: [{ required: true, message: '请选择币种', trigger: 'change' }],
-  initialBalance: [{ required: true, message: '请输入初始余额', trigger: 'blur' }],
+  currentBalance: [{ required: true, message: '请输入当前余额', trigger: 'blur' }],
 }
 
 /** 打开新增账户弹窗 */
@@ -267,7 +268,7 @@ function openEdit(account: Account): void {
     id: account.id,
     name: account.name,
     type: account.type,
-    initialBalance: account.initialBalance,
+    currentBalance: account.currentBalance,
     currency: account.currency || 'CNY',
     icon: account.icon ?? 'Wallet',
     color: account.color ?? COLOR_OPTIONS[0] ?? '#5B8FF9',
@@ -284,17 +285,22 @@ function resetAccountForm(): void {
 }
 
 /** 组装提交后端的账户数据：空字符串统一转为 null，status 可被显式覆盖 */
-function buildAccountPayload(status?: boolean): AccountForm {
-  return {
+function buildAccountPayload(status?: boolean, withInitialBalance = false): AccountForm {
+  const payload: AccountForm = {
     name: form.name.trim(),
     type: form.type,
-    initialBalance: form.initialBalance,
+    currentBalance: form.currentBalance,
     currency: form.currency,
     icon: form.icon || null,
     color: form.color || null,
     remark: form.remark.trim() || null,
     status: status ?? form.status,
   }
+  // 新增账户时把当前余额同时记为初始余额，方便以后回看建账金额
+  if (withInitialBalance) {
+    payload.initialBalance = form.currentBalance
+  }
+  return payload
 }
 
 /** 提交账户表单：校验通过后按 id 区分新增 / 编辑，成功后刷新页面数据 */
@@ -312,7 +318,7 @@ async function submitAccount(): Promise<void> {
       await updateAccount(form.id, buildAccountPayload())
       ElMessage.success('账户信息已更新')
     } else {
-      await createAccount(buildAccountPayload())
+      await createAccount(buildAccountPayload(undefined, true))
       ElMessage.success('账户创建成功')
     }
     accountDialog.value = false
@@ -329,7 +335,7 @@ async function toggleStatus(account: Account, value: boolean): Promise<void> {
   const payload: AccountForm = {
     name: account.name,
     type: account.type,
-    initialBalance: account.initialBalance,
+    currentBalance: account.currentBalance,
     currency: account.currency,
     icon: account.icon,
     color: account.color,
@@ -571,7 +577,7 @@ onMounted(async () => {
 <template>
   <div class="accounts">
     <!-- 区块：页面头部（标题 + 刷新/账户转账/新增账户按钮） -->
-    <PageHeader title="账户管理" desc="管理现金、银行卡与第三方钱包，掌握每个账户的资金流向">
+    <PageHeader title="账户管理" desc="管理现金、银行卡与第三方钱包，余额由你手动维护，记账只做记录">
       <template #actions>
         <el-button :loading="loading" @click="refreshAll">
           <el-icon><Refresh /></el-icon>
@@ -608,18 +614,19 @@ onMounted(async () => {
         :loading="loading"
       />
       <StatCard
-        title="本月收入"
-        :value="monthIncome"
-        icon="TrendCharts"
-        color="#10b981"
-        :hint="`${monthStartLabel} - ${todayLabel}`"
-        :loading="loading"
-      />
-      <StatCard
         title="本月支出"
         :value="monthExpense"
         icon="ShoppingCart"
         color="#ef4444"
+        :hint="`${monthStartLabel} - ${todayLabel}`"
+        :loading="loading"
+      />
+      <StatCard
+        title="本月笔数"
+        :value="String(monthBillCount)"
+        prefix=""
+        icon="Document"
+        color="#f59e0b"
         :hint="`${monthStartLabel} - ${todayLabel}`"
         :loading="loading"
       />
@@ -674,7 +681,7 @@ onMounted(async () => {
           </div>
 
           <div class="account-card__info">
-            <span>初始余额 ¥{{ formatMoney(account.initialBalance) }}</span>
+            <span>余额手动维护</span>
             <span>{{ ACCOUNT_TYPE_LABEL[account.type] }}</span>
           </div>
 
@@ -888,15 +895,15 @@ onMounted(async () => {
           </el-form-item>
         </div>
 
-        <el-form-item label="初始余额" prop="initialBalance">
+        <el-form-item label="当前余额" prop="currentBalance">
           <el-input-number
-            v-model="form.initialBalance"
-            :min="0"
+            v-model="form.currentBalance"
             :step="100"
             :precision="2"
             controls-position="right"
             style="width: 100%"
           />
+          <div class="form-hint">余额由你手动维护，记账不会自动扣减；账户转账会自动调整</div>
         </el-form-item>
 
         <el-form-item label="账户图标">
@@ -951,7 +958,7 @@ onMounted(async () => {
           type="info"
           :closable="false"
           show-icon
-          title="修改初始余额会同步调整该账户的当前余额与资产统计"
+          title="这里修改的是账户当前余额，只影响资产统计；历史账单与统计不会因此变化"
         />
       </el-form>
       <template #footer>

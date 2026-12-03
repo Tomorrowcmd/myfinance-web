@@ -164,8 +164,14 @@ export interface SystemConfig {
 /** 账户新增 / 编辑表单（携带 id 时为编辑） */
 export type AccountForm = Omit<
   Account,
-  'id' | 'userId' | 'currentBalance' | 'createTime' | 'updateTime'
-> & { id?: Id }
+  'id' | 'userId' | 'initialBalance' | 'currentBalance' | 'createTime' | 'updateTime'
+> & {
+  id?: Id
+  /** 初始余额（仅新增时可选，编辑时一般不带） */
+  initialBalance?: number
+  /** 当前余额（手动维护，记账不会自动改动） */
+  currentBalance?: number
+}
 
 /** 分类新增 / 编辑表单（携带 id 时为编辑） */
 export type CategoryForm = Omit<Category, 'id' | 'userId' | 'createTime' | 'updateTime' | 'children'> & {
